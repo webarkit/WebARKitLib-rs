@@ -184,25 +184,25 @@ pub const AR_LOG_REL_TARGET: &str = "arlog::rel";
 #[macro_export]
 /// Log a debug-level message (per-frame trace detail).
 macro_rules! arlog_d {
-    ($($arg:tt)*) => { ::log::debug!($($arg)*); };
+    ($($arg:tt)*) => { ::log::debug!($($arg)*) };
 }
 
 #[macro_export]
 /// Log an info-level message (one-shot events).
 macro_rules! arlog_i {
-    ($($arg:tt)*) => { ::log::info!($($arg)*); };
+    ($($arg:tt)*) => { ::log::info!($($arg)*) };
 }
 
 #[macro_export]
 /// Log a warning-level message (recoverable anomalies).
 macro_rules! arlog_w {
-    ($($arg:tt)*) => { ::log::warn!($($arg)*); };
+    ($($arg:tt)*) => { ::log::warn!($($arg)*) };
 }
 
 #[macro_export]
 /// Log an error-level message (misconfiguration / wiring errors).
 macro_rules! arlog_e {
-    ($($arg:tt)*) => { ::log::error!($($arg)*); };
+    ($($arg:tt)*) => { ::log::error!($($arg)*) };
 }
 
 /// Release-info: informational output without a level prefix. Uses
@@ -210,7 +210,7 @@ macro_rules! arlog_e {
 #[macro_export]
 macro_rules! arlog_rel {
     ($($arg:tt)*) => {
-        ::log::log!(target: $crate::arlog::AR_LOG_REL_TARGET, ::log::Level::Info, $($arg)*);
+        ::log::log!(target: $crate::arlog::AR_LOG_REL_TARGET, ::log::Level::Info, $($arg)*)
     };
 }
 
@@ -225,10 +225,10 @@ macro_rules! arlog_rel {
 #[macro_export]
 macro_rules! arlog_perror {
     () => {
-        ::log::error!("{}", ::std::io::Error::last_os_error());
+        ::log::error!("{}", ::std::io::Error::last_os_error())
     };
     ($prefix:expr) => {
-        ::log::error!("{}: {}", $prefix, ::std::io::Error::last_os_error());
+        ::log::error!("{}: {}", $prefix, ::std::io::Error::last_os_error())
     };
 }
 
