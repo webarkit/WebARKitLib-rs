@@ -595,11 +595,8 @@ pub fn extract_visible_features(
 
         let trans2 = &wtrans1[i];
 
-        for j in 0..feature_set.list.len() {
-            let feature_points = &feature_set.list[j];
-            for k in 0..feature_points.coord.len() {
-                let coord = &feature_points.coord[k];
-
+        for (j, feature_points) in feature_set.list.iter().enumerate() {
+            for (k, coord) in feature_points.coord.iter().enumerate() {
                 let (sx, sy) = match marker_coord_to_screen_coord2(
                     Some(cparam_lt),
                     trans2,
@@ -690,11 +687,8 @@ pub fn extract_visible_features_homography(
 
         let trans2 = &wtrans1[i];
 
-        for j in 0..feature_set.list.len() {
-            let feature_points = &feature_set.list[j];
-            for k in 0..feature_points.coord.len() {
-                let coord = &feature_points.coord[k];
-
+        for (j, feature_points) in feature_set.list.iter().enumerate() {
+            for (k, coord) in feature_points.coord.iter().enumerate() {
                 let (sx, sy) = match marker_coord_to_screen_coord2(None, trans2, coord.mx, coord.my)
                 {
                     Ok(res) => res,

@@ -122,16 +122,16 @@ impl ARParam {
         param.ysize = reader.read_i32::<BigEndian>()?;
 
         // Load 3x4 projection matrix
-        for row in 0..3 {
-            for col in 0..4 {
-                param.mat[row][col] = reader.read_f64::<BigEndian>()?;
+        for row in param.mat.iter_mut() {
+            for elem in row.iter_mut() {
+                *elem = reader.read_f64::<BigEndian>()?;
             }
         }
 
-        // Load distortion factors. AR_DIST_FACTOR_NUM_MAX is 9.
-        for i in 0..crate::types::AR_DIST_FACTOR_NUM_MAX {
+        // Load distortion factors. AR_DIST_FACTOR_NUM_MAX is 9 (the array length).
+        for factor in param.dist_factor.iter_mut() {
             if let Ok(val) = reader.read_f64::<BigEndian>() {
-                param.dist_factor[i] = val;
+                *factor = val;
             } else {
                 break; // End of file or buffer handled gracefully for older parameter files.
             }

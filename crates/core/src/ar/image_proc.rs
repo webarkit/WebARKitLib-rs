@@ -139,8 +139,8 @@ impl ARImageProcInfo {
         self.luma_hist(data)?;
 
         let mut sum = 0.0;
-        for i in 1..=255 {
-            sum += (self.hist_bins[i] * i as u32) as f32;
+        for (i, &bin) in self.hist_bins.iter().enumerate().skip(1) {
+            sum += (bin * i as u32) as f32;
         }
 
         let count = (self.image_x * self.image_y) as f32;
@@ -149,8 +149,8 @@ impl ARImageProcInfo {
         let mut var_max = 0.0;
         let mut threshold = 0;
 
-        for i in 0..=255 {
-            w_b += self.hist_bins[i] as f32;
+        for (i, &bin) in self.hist_bins.iter().enumerate() {
+            w_b += bin as f32;
             if w_b == 0.0 {
                 continue;
             }
@@ -160,7 +160,7 @@ impl ARImageProcInfo {
                 break;
             }
 
-            sum_b += (i as u32 * self.hist_bins[i]) as f32;
+            sum_b += (i as u32 * bin) as f32;
 
             let m_b = sum_b / w_b;
             let m_f = (sum - sum_b) / w_f;

@@ -256,10 +256,10 @@ fn main() {
             i, info2.x_coord[idx], info2.y_coord[idx]
         ));
     }
-    for i in 0..4 {
+    for (i, v) in marker.vertex.iter().enumerate() {
         meta.push_str(&format!(
             "marker_vertex[{}] = ({:.4}, {:.4})\n",
-            i, marker.vertex[i][0], marker.vertex[i][1]
+            i, v[0], v[1]
         ));
     }
     meta.push_str(&format!("id        = {}\n", marker.id));

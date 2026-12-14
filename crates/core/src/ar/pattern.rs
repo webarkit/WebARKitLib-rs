@@ -88,20 +88,17 @@ pub fn ar_patt_load_from_buffer(
 ) -> Result<i32, &'static str> {
     let mut tokens = buffer.split_whitespace();
 
-    let mut patno = -1;
-    for i in 0..patt_handle.patt_num_max as usize {
-        if patt_handle.pattf[i] == 0 {
-            patno = i as i32;
-            break;
-        }
-    }
-
-    if patno == -1 {
+    // First free slot (pattf == 0) among the first patt_num_max entries.
+    let Some(p_idx) = patt_handle
+        .pattf
+        .iter()
+        .take(patt_handle.patt_num_max as usize)
+        .position(|&f| f == 0)
+    else {
         arlog_e!("ar_patt_load_from_buffer: maximum pattern limit reached");
         return Err("Maximum pattern limit reached");
-    }
-
-    let p_idx = patno as usize;
+    };
+    let patno = p_idx as i32;
     let size = patt_handle.patt_size as usize;
 
     for h in 0..4 {
@@ -151,9 +148,12 @@ pub fn ar_patt_load_from_buffer(
 
         let mut m_col = 0i64;
         let l16 = l as i16;
-        for i in 0..(size * size * 3) {
-            patt_handle.patt[p_idx * 4 + h][i] -= l16;
-            let val = patt_handle.patt[p_idx * 4 + h][i] as i32;
+        for v in patt_handle.patt[p_idx * 4 + h]
+            .iter_mut()
+            .take(size * size * 3)
+        {
+            *v -= l16;
+            let val = *v as i32;
             m_col += (val * val) as i64;
         }
 
@@ -163,9 +163,12 @@ pub fn ar_patt_load_from_buffer(
         }
 
         let mut m_bw = 0i64;
-        for i in 0..(size * size) {
-            patt_handle.patt_bw[p_idx * 4 + h][i] -= l16;
-            let val = patt_handle.patt_bw[p_idx * 4 + h][i] as i32;
+        for v in patt_handle.patt_bw[p_idx * 4 + h]
+            .iter_mut()
+            .take(size * size)
+        {
+            *v -= l16;
+            let val = *v as i32;
             m_bw += (val * val) as i64;
         }
 
