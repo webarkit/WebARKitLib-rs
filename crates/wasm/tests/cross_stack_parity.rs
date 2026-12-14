@@ -58,9 +58,9 @@
 //!
 //! What this gate covers that the native one does not: the WASM preprocessing
 //! path (`rgba_to_gray` on an RGBA buffer, `scale_param_isotropic` camera
-//! scaling) and wasm32 codegen of the whole KPM pipeline. It also runs on
-//! every platform's CI, whereas the native gate is Linux + `ffi-backend`
-//! only. The preprocessing differences between the two gates are
+//! scaling) and wasm32 codegen of the whole KPM pipeline. It also needs no
+//! C++ toolchain and runs on any host with `wasm-pack` + Node (CI: the
+//! `wasm-test` job), whereas the native gate is Linux + `ffi-backend` only. The preprocessing differences between the two gates are
 //! documented in `docs/design/issue-215-wasm-video-nft.md` §5.4.
 //!
 //! ## Running

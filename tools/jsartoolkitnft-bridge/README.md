@@ -10,6 +10,23 @@ The Rust integration test
 consumes that sidecar to gate `RustFreakMatcher` + `CppFreakMatcher`
 against the JS-stack reference.
 
+**The sidecar has two consumers — keep it in sync with both.** Since
+[#215](https://github.com/webarkit/WebARKitLib-rs/issues/215) Goal 6 the
+WASM test
+[`crates/wasm/tests/cross_stack_parity.rs`](../../crates/wasm/tests/cross_stack_parity.rs)
+bakes the same file in with `include_str!` and gates the WASM build
+(`WasmKpmHandle::detect`) against it with the same metric and tolerances,
+in the `wasm-test` CI job. After a regen, run both gates
+(`cargo test --features ffi-backend --test cross_stack_parity` on Linux in
+`crates/core`, and `wasm-pack test --node --release` in `crates/wasm`).
+The WASM test reads the fixture assets from `crates/wasm/www/assets/`,
+which must stay byte-identical to `crates/core/examples/Data/`. Unlike
+the native gate, the WASM gate **fails** (rather than skips) a fixture
+whose `first_match` is missing.
+The WASM gate covers only `pinball-demo.jpg` (it bakes the image in
+at compile time); a fixture added to `FIXTURES` here is picked up by the
+native gate automatically but needs an explicit addition to the WASM test.
+
 [1]: https://github.com/webarkit/jsartoolkitNFT
 
 Filed under [jsartoolkitNFT#584][2] Track 2 / [WebARKitLib-rs#166][3] Track B / [#170][4].
@@ -115,5 +132,6 @@ an absolute path, so it lands where the Rust test expects it.
 ## References
 
 - Rust test: [`crates/core/tests/cross_stack_parity.rs`](../../crates/core/tests/cross_stack_parity.rs)
+- WASM test: [`crates/wasm/tests/cross_stack_parity.rs`](../../crates/wasm/tests/cross_stack_parity.rs) — method and measured numbers in [`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md) §5
 - Issue tracking the broader cross-stack work: [WebARKitLib-rs#170][4]
 - jsartoolkitNFT-side tracking: [jsartoolkitNFT#584][2]

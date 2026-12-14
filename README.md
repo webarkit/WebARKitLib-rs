@@ -440,7 +440,7 @@ The workspace contains two crates:
 
 ### 🎯 Short-term Goals (toward v1.0.0)
 - **KPM-specific benchmark** ([deferred from #142](https://github.com/webarkit/WebARKitLib-rs/issues/142)): Add a dedicated `kpm_bench.rs` Criterion bench so we can verify the pure-Rust backend stays within 20% of C++ on `pinball-demo`. The existing `marker_bench` only measures barcode marker detection.
-- **Live-camera WASM demo + pose parity** ([#215](https://github.com/webarkit/WebARKitLib-rs/issues/215)): Extend the browser NFT demo with a live camera feed and jsartoolkitNFT pose parity.
+- ✅ **Live-camera WASM demo + pose parity** ([#215](https://github.com/webarkit/WebARKitLib-rs/issues/215)) — done: live-camera WebWorker NFT demo (`crates/wasm/www/simple_video_nft_example.html`) and a WASM ↔ jsartoolkitNFT pose-parity gate (`crates/wasm/tests/cross_stack_parity.rs`, `wasm-test` CI job).
 - **Enhanced Documentation**: Expand API reference with complete module-level docs, integration walkthroughs for JS/TS, and detailed usage examples.
 - **WASM Memory Management**: Improve resource cleanup when switching engines or markers in long-running browser sessions.
 
