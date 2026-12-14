@@ -94,6 +94,28 @@ When to regenerate:
 The Rust gate reads only `loaded_marker_id` and `first_match.{id, pose}`
 today; the other fields are informational.
 
+### What `first_match` is: an AR2-tracked pose, not a KPM pose
+
+`first_match` is the payload of the first `getNFTMarker` event. In
+`@webarkit/jsartoolkit-nft@1.10.0` a single `process()` call on the frame
+does two things:
+
+1. `detectNFTMarker()` runs KPM (`kpmMatching` → `kpmGetResult`) and seeds
+   AR2 with the KPM camera pose (`ar2SetInitTrans`);
+2. `getNFTMarker(i)` then runs `ar2TrackingMod` on the **same frame** and
+   returns its refined `trans` (pose filtering is off by default).
+
+`getNFTMarker` fires only if that tracking step succeeds, so `found = 1`
+and `pose` is the **AR2-tracked** pose. `error` (0.7387 on
+`pinball-demo.jpg`) is the AR2 tracking error, not a KPM reprojection
+error. Both Rust gates compare a **KPM-only** pose (`kpm_matching` /
+`WasmKpmHandle::detect`) against it. That KPM-vs-AR2 difference is the
+expected main source of the residual pose gap the gate tolerances absorb.
+The Rust paths building no lens-distortion LUT (`ARParamLT::new_basic`)
+is a secondary contributor. See
+[`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md)
+§5.3.1.
+
 ## Current state (pre-#39 npm)
 
 The published `@webarkit/jsartoolkit-nft@1.9.0` dist was built against

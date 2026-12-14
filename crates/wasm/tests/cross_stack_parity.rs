@@ -42,6 +42,15 @@
 //! against the jsartoolkitNFT-Node reference sidecar
 //! `tools/jsartoolkitnft-bridge/expected-js.json`.
 //!
+//! The sidecar's `first_match.pose` is **AR2-tracked**, not KPM-only:
+//! jsartoolkitNFT's `process()` seeds AR2 with the KPM pose
+//! (`detectNFTMarker` → `ar2SetInitTrans`). It then runs
+//! `ar2TrackingMod` on the same frame (`getNFTMarker`), and reports a
+//! pose only if that tracking succeeds. That difference is the main
+//! expected source of the residual gap; the missing lens-distortion
+//! LUT on the Rust side is secondary. See
+//! `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
+//!
 //! It is the WASM counterpart of the native gate
 //! `crates/core/tests/cross_stack_parity.rs` and deliberately reuses its
 //! metric and tolerances:

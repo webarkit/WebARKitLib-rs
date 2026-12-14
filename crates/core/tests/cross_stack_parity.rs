@@ -43,6 +43,17 @@
 //! reference recorded in the sidecar (jsartoolkitNFT-Node's
 //! `getNFTMarker` event output).
 //!
+//! **The two sides are not the same kind of pose.** The Rust/C++ side
+//! stops after KPM. The JS `first_match.pose` is **AR2-tracked**: in
+//! `@webarkit/jsartoolkit-nft@1.10.0` one `process()` call runs
+//! `detectNFTMarker()` (KPM, then `ar2SetInitTrans` with the KPM pose),
+//! then `getNFTMarker(i)`, which runs `ar2TrackingMod` on the same
+//! frame. The event fires only if that tracking succeeds, and its
+//! `error` is the AR2 tracking error. That KPM-vs-AR2 difference is the
+//! main expected source of the residual pose gap. The Rust side building
+//! no lens-distortion LUT (`ARParamLT::new_basic`) is a secondary
+//! contributor. See `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
+//!
 //! ## What this test detects
 //!
 //! - **Tier-1**: matched_id agreement between all three stacks
@@ -104,23 +115,24 @@ use webarkitlib_rs::types::{ARParam, ARParamLT};
 /// Sized to absorb:
 /// - Inter-stack BHC-variance envelope (M9-2 §10) on the current
 ///   fixture set (~0.04 worst-case observed pre-#170 fixes).
-/// - **Residual Emscripten-vs-native cross-stack arithmetic drift**
-///   measured against `@webarkit/jsartoolkit-nft@1.10.0` (the first
-///   post-#39 rebuild). On `pinball-demo.jpg`, JS-WASM and native
-///   C++ agree on `matched_id` (the std::map fix worked) but the
-///   resulting 3×4 pose drifts by ~0.058 on the worst rotation
-///   element — attributable to Eigen SIMD codegen + libc++ vs
-///   libstdc++/MSVC CRT math function differences propagating
-///   through the RANSAC + ICP inner loops. The mirror of the
-///   ~2.85 px residual cross-platform drift `absolute_corner_error`
-///   absorbs via its 3.5 px epsilon (#172), just expressed in a
-///   different metric.
+/// - **The residual Rust/C++-vs-JS gap** measured against
+///   `@webarkit/jsartoolkit-nft@1.10.0` (the first post-#39 rebuild).
+///   On `pinball-demo.jpg`, JS-WASM and native C++ agree on
+///   `matched_id` (the std::map fix worked) but the 3×4 pose differs
+///   by ~0.058 on the worst rotation element. The main expected cause
+///   is that the JS reference is an **AR2-tracked** pose while this
+///   gate's poses are **KPM-only** (see the module docs).
+///   Secondary: no lens-distortion LUT on the Rust side. This was
+///   originally attributed to Emscripten-vs-native arithmetic drift
+///   (Eigen SIMD codegen, libc++ vs libstdc++/MSVC math), but the
+///   #215 Goal 6 measurements put native↔wasm32 codegen drift of the
+///   KPM pipeline at ~10⁻⁵, far too small to explain it.
 ///
 /// 0.08 is `~1.4×` the worst observed diff — modest headroom without
 /// being loose. Was 0.05 pre-#173-merge-prep; widened after seeing
-/// the residual Emscripten-vs-native drift in the post-#39 JS
-/// sidecar. Tightens further only when Emscripten's SIMD codegen
-/// converges with native (out of scope for #170).
+/// the post-#39 JS sidecar. Tightening it needs a like-for-like
+/// reference: either a JS KPM-only pose, or comparing a Rust AR2-tracked
+/// pose against the current sidecar.
 const POSE_ROT_TOL: f32 = 0.08;
 
 /// Max absolute difference allowed between any pair of stacks on any
@@ -162,11 +174,16 @@ struct JsFirstMatch {
     /// Marker id reported by getNFTMarker. Matches `loaded_marker_id`
     /// when the right marker was tracked.
     id: i32,
+    /// AR2 tracking error (`ar2TrackingMod`), not a KPM reprojection
+    /// error — not comparable with `KpmResult::error`.
     #[allow(dead_code)]
     error: f32,
+    /// Always 1 here: `getNFTMarker` fires only after AR2 tracking
+    /// succeeds.
     #[allow(dead_code)]
     found: i32,
-    /// 3×4 pose as a flat 12-element row-major array.
+    /// 3×4 AR2-tracked pose (KPM-seeded, one tracking pass on the same
+    /// frame) as a flat 12-element row-major array.
     pose: Vec<f32>,
 }
 
