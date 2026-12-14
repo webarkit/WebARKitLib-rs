@@ -69,7 +69,8 @@
 //!
 //! ```sh
 //! wasm-pack test --node --release                       # scalar build (CI)
-//! wasm-pack test --node --release -- --nocapture        # also print the diffs
+//! wasm-pack test --node --release -- --test cross_stack_parity -- --nocapture
+//!                                                       # also print the diffs
 //! RUSTFLAGS="-C target-feature=+simd128" \
 //!   wasm-pack test --node --release -- --features simd  # SIMD build (manual)
 //! ```
@@ -219,6 +220,13 @@ fn wasm_pose_matches_jsartoolkitnft() {
     );
     let wasm: DetectResult =
         serde_wasm_bindgen::from_value(detected).expect("deserialize detect() result");
+    // `f32::max` ignores NaN, so a non-finite element would otherwise slip
+    // through `pose_diff` and pass the gate vacuously.
+    assert!(
+        wasm.pose.iter().all(|v| v.is_finite()),
+        "{FRAME_NAME}: WASM pose has non-finite elements: {:?}",
+        wasm.pose
+    );
     let wasm_pose = pose_from_flat("WASM", &wasm.pose);
 
     let (rot, trans) = pose_diff(&wasm_pose, &js_pose);

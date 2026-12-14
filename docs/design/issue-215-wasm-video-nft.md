@@ -242,10 +242,10 @@ In the upstream `jsartoolkitNFT` reference implementation (`examples/threejs_wor
 
 1. **Inputs** — `camera_para.dat`, `pinball.fset3` and `pinball-demo.jpg` are baked in with `include_bytes!` from `crates/wasm/www/assets/` (SHA-256 byte-identical to `crates/core/examples/Data/`, which the native gate and the jsartoolkitNFT bridge read). The sidecar `tools/jsartoolkitnft-bridge/expected-js.json` is baked in with `include_str!`, so a regenerated sidecar is picked up automatically.
 2. **Frame** — the JPEG is decoded in-wasm with `jpeg-decoder` 0.3 (the crate/version core already uses); the test asserts RGB24 and 2000×1500, then expands to RGBA with α = 255, i.e. what a canvas `ImageData` would hold.
-3. **Pipeline** — only the public JS-facing binding is used: `WasmKpmHandle::new(camera, 2000, 1500)` → `load_ref_data(fset3)` → `detect(rgba)`. The returned `JsValue` is read back with `serde_wasm_bindgen::from_value` into a mirror of `{ pose, page, error }`. This exercises exactly the WASM preprocessing (`rgba_to_gray`, `scale_param_isotropic`) and wasm32 codegen a browser consumer gets.
+3. **Pipeline** — only the public JS-facing binding is used: `WasmKpmHandle::new(camera, 2000, 1500)` → `load_ref_data(fset3)` → `detect(rgba)`. The returned `JsValue` is read back with `serde_wasm_bindgen::from_value` into a mirror of `{ pose, page, error }`. This exercises the same preprocessing functions (`rgba_to_gray`, `scale_param_isotropic`) and wasm32 codegen a browser consumer gets — with two caveats: the frame comes from `jpeg-decoder`, not the browser's image decoder (§5.4 c), and CI runs only the scalar build while the npm package also ships the SIMD build (measured manually, §5.3).
 4. **Metric** — identical to the native gate (`crates/core/tests/cross_stack_parity.rs`): tier-1 matched page id must equal the JS `first_match.id`; then element-wise max |Δ| over the nine rotation elements and, separately, the three translation elements.
 5. **Tolerances** — the native gate's, unchanged: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` mm. Their rationale (inter-stack BHC envelope plus Emscripten-vs-native arithmetic drift in the JS reference) lives with the native constants; the WASM gate does not get its own envelope.
-6. **No vacuous pass** — unlike the native gate (which skips a frame without `first_match`), a missing sidecar entry, a missing `first_match` or a `null` detection fails the test.
+6. **No vacuous pass** — unlike the native gate (which skips a frame without `first_match`), a missing sidecar entry, a missing `first_match`, a `null` detection or a non-finite pose element (NaN/∞ would otherwise slip through the `max`-based metric) fails the test.
 
 ### 5.3 Results
 
@@ -256,7 +256,7 @@ Fixture `pinball-demo.jpg`, reference `@webarkit/jsartoolkit-nft@1.10.0` (JS `fi
 | WASM scalar (CI) | 0 | 3.6187 | **0.022938** | **5.9234 mm** |
 | WASM SIMD (`+simd128`, `--features simd`) | 0 | 3.6190 | 0.022936 | 5.9225 mm |
 
-Headroom: rotation uses ~29 % of its tolerance, translation ~59 %. The worst rotation element is `pose[0][2]` (WASM 0.0222 vs JS 0.0020); the worst translation element is `t_z` (589.99 vs 584.07 mm, ~1 %). For context, the native gate's docs record ~0.058 worst-case rotation drift for native C++ vs this same JS reference — the WASM build sits well inside the envelope that gate already accepts.
+Headroom: rotation uses ~29 % of its tolerance, translation ~59 %. The worst rotation element is `pose[2][1]` (WASM 0.36364 vs JS 0.34070, Δ 0.022938); the worst translation element is `t_z` (589.99 vs 584.07 mm, ~1 %). For context, the native gate's docs record ~0.058 worst-case rotation drift for native C++ vs this same JS reference — the WASM build sits well inside the envelope that gate already accepts.
 
 Red phase: with both tolerances temporarily set to 0 the test failed on the rotation assert with the numbers above, confirming the gate has teeth.
 
