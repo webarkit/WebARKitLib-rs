@@ -168,3 +168,70 @@ In the upstream `jsartoolkitNFT` reference implementation (`examples/threejs_wor
 - **WASM Builds**: Both `dist-std` (Scalar) and `dist-simd` (SIMD) packages built with `wasm-pack`.
 - **UI Performance**: Main thread UI rendering runs at **135+ FPS**, while WASM tracking executes in the WebWorker background thread.
 - **Git Commit**: Committed on branch `feat/wasm-video-nft-215` as commit `6249269`.
+
+---
+
+## 5. Goal 6 — Cross-Stack Pose Parity (WASM ↔ jsartoolkitNFT)
+
+### 5.1 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Put the WASM build in the cross-stack parity loop — run `pinball-demo.jpg` through `WasmKpmHandle::detect()` and gate its pose against the jsartoolkitNFT sidecar with the native gate's metric and tolerances.
+
+**Architecture:** A `wasm-bindgen-test` integration test in `crates/wasm/tests/` bakes the fixture and sidecar into the test binary, decodes the JPEG in-wasm, calls the public JS-facing binding, deserializes its `JsValue` result, and applies the same tier-1 + element-wise pose check as `crates/core/tests/cross_stack_parity.rs`. A new `wasm-test` CI job runs it under Node. Preprocessing differences vs the native gate are investigated with throw-away scratch code and documented here (§5.4), not fixed.
+
+**Tech Stack:** `wasm-bindgen-test` 0.3, `wasm-pack test --node --release`, `jpeg-decoder` 0.3, `serde_json` 1, `serde-wasm-bindgen` 0.6.
+
+**Spec:** this section (design approved in session, 2026-12-14) + issue #215 Goal 6.
+
+#### Global Constraints
+
+- Tolerances are copied verbatim and never loosened: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` (mm).
+- Fixture: `pinball-demo.jpg`, 2000×1500; `camera_para.dat` + `pinball.fset3` from `crates/wasm/www/assets/` (SHA-256 identical to `crates/core/examples/Data/`).
+- No production-code changes (`rgba_to_gray`, `scale_param_isotropic`, detection/tracking untouched); no `expected-js.json` regen; no CHANGELOG edit.
+- New files carry the LGPL-3.0 header from `.claude/HEADER.txt`.
+- CI (D1): separate `wasm-test` job, parallel to `wasm-build`, same `actions/checkout` / `dtolnay/rust-toolchain` versions as `wasm-build`, `Swatinem/rust-cache` keyed for wasm32, `timeout-minutes: 20`, `wasm-pack test --node --release` from `crates/wasm`.
+- D2: scalar build in CI; SIMD (`RUSTFLAGS=-C target-feature=+simd128`, `--features simd`) measured once manually and documented. D3: no WASM↔native-Rust assertion.
+- STOP rule: if scalar WASM exceeds tolerance or is non-deterministic, or a preprocessing difference changes the matched id / eats the tolerance margin, stop and report before CI/docs/"Closes".
+
+#### Review Focus
+
+1. Sidecar entry missing or `first_match: null` → the test must **fail**, not skip (the native gate skips; the wasm gate must not pass vacuously).
+2. `detect()` returning `null` (no match) → fail with a message naming the fixture.
+3. JPEG decoded in a format other than RGB24 → fail loudly instead of building a garbage RGBA buffer.
+4. Decoded size ≠ 2000×1500 (fixture swapped) → fail before detection.
+5. A gate with no teeth → red phase must show a deliberate perturbation failing.
+
+#### Task 1: WASM parity test
+
+**Files:**
+- Create: `crates/wasm/tests/cross_stack_parity.rs`
+- Modify: `crates/wasm/Cargo.toml` (`[dev-dependencies]`: `jpeg-decoder = "0.3"`, `serde_json = "1"`)
+
+**Interfaces:**
+- Consumes: `WasmKpmHandle::new(&[u8], i32, i32)`, `load_ref_data(&[u8])`, `detect(&[u8]) -> Result<JsValue, JsValue>` returning `{ pose: [f32; 12], page: i32, error: f32 }` or `null`.
+- Produces: `#[wasm_bindgen_test] fn wasm_pose_matches_jsartoolkitnft()`; test-local `pose_diff(&[[f32;4];3], &[[f32;4];3]) -> (f32, f32)` identical to the native one.
+
+- [ ] **Step 1:** Write the test (`#![cfg(target_arch = "wasm32")]`): `include_bytes!` the three assets, `include_str!("../../../tools/jsartoolkitnft-bridge/expected-js.json")`, decode JPEG and `assert_eq!(info.pixel_format, PixelFormat::RGB24)` and dims `(2000, 1500)`, expand to RGBA (alpha 255), run new→load_ref_data→detect, `serde_wasm_bindgen::from_value` into a local `#[derive(Deserialize)] struct DetectResult { pose: Vec<f32>, page: i32, error: f32 }`, assert `page == js.first_match.id`, assert rot diff ≤ 0.08 and trans diff ≤ 10.0 with measured values in the messages, `console_log!` the diffs.
+- [ ] **Step 2 (red):** temporarily set the comparison tolerance to `0.0` → run `wasm-pack test --node --release -- --test cross_stack_parity` → Expected: FAIL with the measured diffs printed. Revert.
+- [ ] **Step 3 (green):** run `wasm-pack test --node --release` → Expected: 3 tests pass (2 in `kpm_detection`, 1 new). Run the new test 3× → identical diffs.
+- [ ] **Step 4:** native checks: `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- --deny warnings` (with `LIBCLANG_PATH="C:\Program Files\LLVM\bin"`).
+- [ ] **Step 5:** commit `test(wasm): cross-stack pose parity gate vs jsartoolkitNFT (#215)`.
+
+#### Task 2: Preprocessing investigation (scratch only, results → §5.4)
+
+- [ ] **Step 1:** Gray: on the decoded fixture compute max/mean |Δluma| for native-int `(77,150,29)>>8` vs scalar-float vs SIMD-int `(77,151,28)>>8`.
+- [ ] **Step 2:** Pose impact: run native `KpmHandle` + `RustFreakMatcher` with each luma (camera scaled with `scale_param_isotropic`-equivalent math) and diff each pose against JS.
+- [ ] **Step 3:** Camera: confirm `camera_para.dat` is 640×480, and that per-row sx/sy scaling and `scale_param_isotropic` produce bit-identical `mat` for 2000×1500; note whether `dist_factor` is rescaled by either.
+- [ ] **Step 4:** SIMD run: `RUSTFLAGS="-C target-feature=+simd128" wasm-pack test --node --release -- --features simd` → record diffs.
+- [ ] **Step 5:** Apply the STOP rule; otherwise continue.
+
+#### Task 3: CI + docs
+
+**Files:** Modify `.github/workflows/ci.yml`, this doc (§5.2–5.5), `tools/jsartoolkitnft-bridge/README.md`, `README.md` (roadmap #215 line).
+
+- [ ] **Step 1:** Add the `wasm-test` job per Global Constraints.
+- [ ] **Step 2:** Write §5.2 method, §5.3 results (scalar + SIMD), §5.4 findings, §5.5 how to run; bridge README "second consumer" note; README roadmap #215 → done.
+- [ ] **Step 3:** CLAUDE.md §5 checks + `wasm-pack test --node --release` green; commit `chore(ci): …` and `doc(wasm): …`.
+- [ ] **Step 4:** Code review, push, PR into `dev` titled `test(wasm): cross-stack pose parity gate vs jsartoolkitNFT (#215 Goal 6)`, body "Closes #215", Goal 5 commits 9653dfb, 4c94cf5, afa23f7, follow-up proposal (in-browser side-by-side page).
