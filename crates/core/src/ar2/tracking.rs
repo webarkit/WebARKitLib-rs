@@ -59,8 +59,11 @@ pub const AR2_TRACKING_SURFACE_MAX: usize = 10;
 pub const AR2_THREAD_MAX: usize = 8; // Adjust as needed for Rust safety/concurrency
 /// Maximum number of pre-blurred image levels retained.
 pub const AR2_BLUR_IMAGE_MAX: usize = 5;
-/// Template coordinate scale factor.
-pub const AR2_TEMP_SCALE: i32 = 1;
+/// Template sampling stride in screen pixels (C `AR2_TEMP_SCALE`).
+pub const AR2_TEMP_SCALE: i32 = 2;
+/// Minimum per-pixel standard deviation a template must have to be tracked
+/// (C `AR2_DEFAULT_TRACKING_SD_THRESH`).
+pub const AR2_DEFAULT_TRACKING_SD_THRESH: f32 = 5.0;
 /// Sentinel value marking an out-of-bounds / invalid template pixel.
 pub const AR2_TEMPLATE_NULL_PIXEL: u16 = 0xFFFF;
 
@@ -408,14 +411,20 @@ pub fn ar2_marker_coord_2_image_coord(
     (iix, iiy)
 }
 
-/// Bilinearly sample a grayscale image at a sub-pixel location.
+/// Sample the grayscale marker image at the screen location `(sx, sy)`.
+///
+/// C equivalent: `ar2GetImageValue` as built with
+/// `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0`. That build reads the unblurred
+/// `imgBW` and has no blur levels, so `_blur_level` is accepted only to keep
+/// the public signature and is ignored. The unblurred image is level 0 of
+/// `img_bw_blur`, the only level `convert_image_set` fills (#251).
 pub fn ar2_get_image_value(
     cparam_lt: Option<&ARParamLT>,
     trans: &[[f32; 4]; 3],
     image: &AR2Image,
     sx: f32,
     sy: f32,
-    blur_level: i32,
+    _blur_level: i32,
 ) -> Result<u8, &'static str> {
     let (mx, my) = ar2_screen_coord_2_marker_coord(cparam_lt, trans, sx, sy)?;
     let (iix, iiy) = ar2_marker_coord_2_image_coord(image.xsize, image.ysize, image.dpi, mx, my);
@@ -427,10 +436,12 @@ pub fn ar2_get_image_value(
         return Err("Coord out of image bounds");
     }
 
-    if let Some(blur_vec) = &image.img_bw_blur[blur_level as usize] {
-        Ok(blur_vec[(iy * image.xsize + ix) as usize])
-    } else {
-        Err("Blur level not available")
+    match image.img_bw_blur.first() {
+        Some(Some(img_bw)) => Ok(img_bw[(iy * image.xsize + ix) as usize]),
+        _ => {
+            arlog_e!("ar2_get_image_value: image has no unblurred (level 0) data");
+            Err("Unblurred image not available")
+        }
     }
 }
 
@@ -493,7 +504,11 @@ pub fn ar2_set_template_sub(
         return Err("No valid pixels in template");
     }
 
-    let vlen = (sum2 - sum * sum / (k as i32)) as f32;
+    // C-faithful 32-bit `int` arithmetic: `sum * sum` overflows i32 for
+    // typical templates (a 33x33 patch sums to ~2.8e5), exactly as C
+    // `ar2SetTemplateSub` does. Wrap explicitly so debug builds match
+    // release builds and C instead of panicking (#251, #255).
+    let vlen = sum2.wrapping_sub(sum.wrapping_mul(sum) / (k as i32)) as f32;
     templ.vlen = vlen.sqrt() as i32;
     templ.sum = sum;
     templ.valid_num = k;
@@ -1139,8 +1154,13 @@ pub fn ar2_tracking_2d_sub(
         templ,
     )?;
 
-    if ((templ.vlen * templ.vlen) as f32) < ((templ.xsize * templ.ysize) as f32 * 2.0 * 2.0) {
-        // AR2_DEFAULT_TRACKING_SD_THRESH placeholder
+    // `xsize * ysize` equals C's `(xts1 + xts2 + 1) * (yts1 + yts2 + 1)`.
+    if ((templ.vlen * templ.vlen) as f32)
+        < ((templ.xsize * templ.ysize) as f32
+            * AR2_DEFAULT_TRACKING_SD_THRESH
+            * AR2_DEFAULT_TRACKING_SD_THRESH)
+    {
+        arlog_d!("ar2_tracking_2d_sub: template rejected, low variance");
         return Err("Low variance template");
     }
 
@@ -1277,10 +1297,13 @@ pub fn ar2_tracking(
     let mut candidate_ptr_idx = 0; // 0 for candidate, 1 for candidate2
     let mut i = 0;
     let mut num = 0;
+    // Screen positions of the templates selected so far. `ar2_select_template`
+    // reads `pos[0..num]` to spread the next pick (num <= 3 only), so it must
+    // persist across iterations. C: `ar2Handle->pos` in tracking.c (#251).
+    let mut pos = [[0.0f32; 2]; 4];
 
     // Sequential tracking loop
     while i < handle.search_feature_num {
-        let mut pos = [[0.0f32; 2]; 4];
         let mut k = ar2_select_template(
             if candidate_ptr_idx == 0 {
                 &mut handle.candidate
@@ -1318,6 +1341,13 @@ pub fn ar2_tracking(
         } else {
             &handle.candidate2[k as usize]
         };
+
+        // C writes `pos[num2]` on select and `pos[num]` on a successful match.
+        // With a single tracking thread both refer to the same slot and value,
+        // so one write on select is equivalent. Slots >= 4 are never read.
+        if (num as usize) < pos.len() {
+            pos[num as usize] = [cand.sx, cand.sy];
+        }
 
         let cparam_lt = unsafe { handle.cparam_lt.as_ref() };
         let snum = cand.snum as usize;
@@ -1712,12 +1742,17 @@ pub fn ar2_get_best_matching_sub_fine(
         }
     }
 
-    sum3 -= sum1 * mtemp.sum / (mtemp.valid_num as i32);
-    let vlen = sum2 - sum1 * sum1 / (mtemp.valid_num as i32);
+    // C-faithful 32-bit `int` arithmetic (`matching.c`
+    // `ar2GetBestMatchingSubFine`): these products overflow i32 for typical
+    // templates, as they do in C. Wrap explicitly so debug builds match
+    // release builds and C instead of panicking (#251, #255).
+    sum3 = sum3.wrapping_sub(sum1.wrapping_mul(mtemp.sum) / (mtemp.valid_num as i32));
+    let vlen = sum2.wrapping_sub(sum1.wrapping_mul(sum1) / (mtemp.valid_num as i32));
     if vlen == 0 {
         *val = 0;
     } else {
-        *val = (sum3 * 100 / mtemp.vlen) * 100 / (vlen as f32).sqrt() as i32;
+        *val = (sum3.wrapping_mul(100) / mtemp.vlen).wrapping_mul(100)
+            / (vlen as f32).sqrt() as i32;
     }
 
     Ok(())
