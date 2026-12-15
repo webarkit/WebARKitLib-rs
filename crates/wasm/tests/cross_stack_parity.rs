@@ -46,9 +46,11 @@
 //! jsartoolkitNFT's `process()` seeds AR2 with the KPM pose
 //! (`detectNFTMarker` → `ar2SetInitTrans`). It then runs
 //! `ar2TrackingMod` on the same frame (`getNFTMarker`), and reports a
-//! pose only if that tracking succeeds. That difference is the main
-//! expected source of the residual gap; the missing lens-distortion
-//! LUT on the Rust side is secondary. See
+//! pose only if that tracking succeeds. That difference is the leading
+//! (unmeasured) explanation of the residual gap; the missing
+//! lens-distortion LUT on the Rust side and Emscripten-vs-native
+//! arithmetic in jsartoolkitNFT's C++ are possible, unisolated
+//! contributors. See
 //! `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
 //!
 //! It is the WASM counterpart of the native gate
@@ -89,10 +91,12 @@
 //!
 //! ## Fixtures
 //!
-//! The three assets are read from `crates/wasm/www/assets/`. They are
-//! byte-identical to the copies in `crates/core/examples/Data/` that the
-//! native gate and the jsartoolkitNFT bridge read (SHA-256 verified when this
-//! test was added):
+//! The three assets are baked in from `crates/core/examples/Data/` — the
+//! same files the native gate reads and the jsartoolkitNFT bridge fed to
+//! jsartoolkitNFT when it generated the sidecar — so the gate cannot drift
+//! onto different inputs than the reference. (The browser demo's copies in
+//! `crates/wasm/www/assets/` are not used here.) SHA-256 when this test was
+//! added:
 //!
 //! - `camera_para.dat`  `dc0487240de94aafab0f6106c6d9faf79b70f22de0faf3281d341e33edd777ed`
 //! - `pinball.fset3`    `fdd9b78552ee4a3c779e22ca5fa2235ec9da348fd75847260217823c12f02cf4`
@@ -122,9 +126,11 @@ const FRAME_NAME: &str = "pinball-demo.jpg";
 const FRAME_W: i32 = 2000;
 const FRAME_H: i32 = 1500;
 
-const CAMERA_PARA: &[u8] = include_bytes!("../www/assets/camera_para.dat");
-const PINBALL_FSET3: &[u8] = include_bytes!("../www/assets/pinball.fset3");
-const PINBALL_JPEG: &[u8] = include_bytes!("../www/assets/pinball-demo.jpg");
+// Read from the bridge's input directory (not `www/assets/`) so the gate and
+// the sidecar always share one source of truth for the fixture bytes.
+const CAMERA_PARA: &[u8] = include_bytes!("../../core/examples/Data/camera_para.dat");
+const PINBALL_FSET3: &[u8] = include_bytes!("../../core/examples/Data/pinball.fset3");
+const PINBALL_JPEG: &[u8] = include_bytes!("../../core/examples/Data/pinball-demo.jpg");
 const JS_SIDECAR: &str = include_str!("../../../tools/jsartoolkitnft-bridge/expected-js.json");
 
 // ─── Sidecar schema (subset read by both parity gates) ─────────────────────
@@ -168,8 +174,10 @@ fn decode_fixture_rgba() -> (Vec<u8>, i32, i32) {
         "fixture must decode to RGB24"
     );
     let rgba: Vec<u8> = rgb
-        .chunks_exact(3)
-        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b]| [r, g, b, 255])
         .collect();
     (rgba, i32::from(info.width), i32::from(info.height))
 }
