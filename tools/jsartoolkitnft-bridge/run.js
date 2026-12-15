@@ -52,10 +52,17 @@ const FIXTURES = [
 
 const MARKER_BASE = 'pinball';  // ↔ pinball.{fset, fset3, iset}
 const CAMERA_FILE = 'camera_para.dat';
-// Number of process() iterations before recording the pose. NFT
-// matching detects on the first frame; subsequent frames track the
-// pose. The bridge uses the FIRST successful match (KPM detection)
-// since that's what the Rust gate exercises.
+// Number of process() calls on the (static) frame. The pose recorded
+// is the FIRST `getNFTMarker` event, which fires on the first call
+// that succeeds. NOTE: that pose is AR2-TRACKED, not the raw KPM pose.
+// In @webarkit/jsartoolkit-nft@1.10.0 one process() call runs
+// detectNFTMarker() (kpmMatching → kpmGetResult → ar2SetInitTrans with
+// the KPM camPose) and then getNFTMarker(i), which runs ar2TrackingMod
+// on the SAME frame and returns its refined `trans` (filtering is off
+// by default). getNFTMarker fires only if that tracking succeeds
+// (`found = 1`), and `error` is the AR2 tracking error. The Rust gates
+// compare their KPM-only pose against it; see
+// docs/design/issue-215-wasm-video-nft.md §5.3.1.
 const PROCESS_ITERATIONS = 10;
 
 function nowIso() {
@@ -77,8 +84,9 @@ async function processFixture(fixture) {
         .toBuffer();
     const imageData = new Uint8Array(rgbaBuf.buffer);
 
-    // Record the FIRST successful match — the KPM detection result —
-    // which is what the Rust integration test compares against.
+    // Record the FIRST getNFTMarker event: KPM detection followed by
+    // AR2 tracking on the same frame (see PROCESS_ITERATIONS above).
+    // This AR2-tracked pose is what the Rust gates compare against.
     let firstMarker = null;
     ar.on('getNFTMarker', (e) => {
         if (firstMarker === null) {
@@ -147,10 +155,14 @@ async function main() {
             'JS-stack reference output for the cross-stack parity ' +
             'gate. As of jsartoolkitNFT@1.10.0 the WASM ships the ' +
             'post-WebARKitLib#39 (std::map) matcher: tier-1 (matched_id) ' +
-            'agrees across JS / native-C++ / Rust, but residual ' +
-            'Emscripten-vs-native arithmetic drift (Eigen SIMD codegen, ' +
-            'libc++ vs libstdc++/MSVC math functions) produces ~0.06 ' +
-            'rotation-element drift in the 3x4 pose. Regenerate this ' +
+            'agrees across JS / native-C++ / Rust. first_match.pose is ' +
+            'the AR2-tracked pose (KPM + ar2SetInitTrans, then ' +
+            'ar2TrackingMod on the same frame), while the Rust gates ' +
+            'compare a KPM-only pose against it. That is the leading ' +
+            '(unmeasured) explanation of the ~0.02-0.06 rotation-element ' +
+            'gap; no lens-distortion LUT on the Rust side and ' +
+            'Emscripten-vs-native C++ arithmetic are possible, ' +
+            'unisolated contributors. Regenerate this ' +
             'sidecar whenever the @webarkit/jsartoolkit-nft dependency ' +
             'in package.json is bumped.',
         per_frame: results,

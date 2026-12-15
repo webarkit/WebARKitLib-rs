@@ -10,6 +10,24 @@ The Rust integration test
 consumes that sidecar to gate `RustFreakMatcher` + `CppFreakMatcher`
 against the JS-stack reference.
 
+**The sidecar has two consumers — keep it in sync with both.** Since
+[#215](https://github.com/webarkit/WebARKitLib-rs/issues/215) Goal 6 the
+WASM test
+[`crates/wasm/tests/cross_stack_parity.rs`](../../crates/wasm/tests/cross_stack_parity.rs)
+bakes the same file in with `include_str!` and gates the WASM build
+(`WasmKpmHandle::detect`) against it with the same metric and tolerances,
+in the `wasm-test` CI job. After a regen, run both gates
+(`cargo test --features ffi-backend --test cross_stack_parity` on Linux in
+`crates/core`, and `wasm-pack test --node --release` in `crates/wasm`).
+The WASM test bakes in the fixture assets from `crates/core/examples/Data/`
+(the directory this bridge feeds to jsartoolkitNFT), so it and the sidecar
+always share one copy of the inputs. Unlike
+the native gate, the WASM gate **fails** (rather than skips) a fixture
+whose `first_match` is missing.
+The WASM gate covers only `pinball-demo.jpg` (it bakes the image in
+at compile time); a fixture added to `FIXTURES` here is picked up by the
+native gate automatically but needs an explicit addition to the WASM test.
+
 [1]: https://github.com/webarkit/jsartoolkitNFT
 
 Filed under [jsartoolkitNFT#584][2] Track 2 / [WebARKitLib-rs#166][3] Track B / [#170][4].
@@ -77,6 +95,29 @@ When to regenerate:
 The Rust gate reads only `loaded_marker_id` and `first_match.{id, pose}`
 today; the other fields are informational.
 
+### What `first_match` is: an AR2-tracked pose, not a KPM pose
+
+`first_match` is the payload of the first `getNFTMarker` event. In
+`@webarkit/jsartoolkit-nft@1.10.0` a single `process()` call on the frame
+does two things:
+
+1. `detectNFTMarker()` runs KPM (`kpmMatching` → `kpmGetResult`) and seeds
+   AR2 with the KPM camera pose (`ar2SetInitTrans`);
+2. `getNFTMarker(i)` then runs `ar2TrackingMod` on the **same frame** and
+   returns its refined `trans` (pose filtering is off by default).
+
+`getNFTMarker` fires only if that tracking step succeeds, so `found = 1`
+and `pose` is the **AR2-tracked** pose. `error` (0.7387 on
+`pinball-demo.jpg`) is the AR2 tracking error, not a KPM reprojection
+error. Both Rust gates compare a **KPM-only** pose (`kpm_matching` /
+`WasmKpmHandle::detect`) against it. That KPM-vs-AR2 difference is the
+leading (unmeasured) explanation of the residual pose gap the gate
+tolerances absorb. Other possible contributors, not isolated: the Rust
+paths build no lens-distortion LUT (`ARParamLT::new_basic`), and
+Emscripten-vs-native arithmetic in jsartoolkitNFT's C++. See
+[`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md)
+§5.3.1.
+
 ## Current state (pre-#39 npm)
 
 The published `@webarkit/jsartoolkit-nft@1.9.0` dist was built against
@@ -115,5 +156,6 @@ an absolute path, so it lands where the Rust test expects it.
 ## References
 
 - Rust test: [`crates/core/tests/cross_stack_parity.rs`](../../crates/core/tests/cross_stack_parity.rs)
+- WASM test: [`crates/wasm/tests/cross_stack_parity.rs`](../../crates/wasm/tests/cross_stack_parity.rs) — method and measured numbers in [`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md) §5
 - Issue tracking the broader cross-stack work: [WebARKitLib-rs#170][4]
 - jsartoolkitNFT-side tracking: [jsartoolkitNFT#584][2]

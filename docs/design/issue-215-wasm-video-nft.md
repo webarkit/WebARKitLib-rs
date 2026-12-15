@@ -168,3 +168,159 @@ In the upstream `jsartoolkitNFT` reference implementation (`examples/threejs_wor
 - **WASM Builds**: Both `dist-std` (Scalar) and `dist-simd` (SIMD) packages built with `wasm-pack`.
 - **UI Performance**: Main thread UI rendering runs at **135+ FPS**, while WASM tracking executes in the WebWorker background thread.
 - **Git Commit**: Committed on branch `feat/wasm-video-nft-215` as commit `6249269`.
+
+---
+
+## 5. Goal 6 — Cross-Stack Pose Parity (WASM ↔ jsartoolkitNFT)
+
+### 5.1 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Put the WASM build in the cross-stack parity loop — run `pinball-demo.jpg` through `WasmKpmHandle::detect()` and gate its pose against the jsartoolkitNFT sidecar with the native gate's metric and tolerances.
+
+**Architecture:** A `wasm-bindgen-test` integration test in `crates/wasm/tests/` bakes the fixture and sidecar into the test binary, decodes the JPEG in-wasm, calls the public JS-facing binding, deserializes its `JsValue` result, and applies the same tier-1 + element-wise pose check as `crates/core/tests/cross_stack_parity.rs`. A new `wasm-test` CI job runs it under Node. Preprocessing differences vs the native gate are investigated with throw-away scratch code and documented here (§5.4), not fixed.
+
+**Tech Stack:** `wasm-bindgen-test` 0.3, `wasm-pack test --node --release`, `jpeg-decoder` 0.3, `serde_json` 1, `serde-wasm-bindgen` 0.6.
+
+**Spec:** this section (design approved in session, 2026-12-14) + issue #215 Goal 6.
+
+#### Global Constraints
+
+- Tolerances are copied verbatim and never loosened: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` (mm).
+- Fixture: `pinball-demo.jpg`, 2000×1500; `camera_para.dat` + `pinball.fset3` from `crates/wasm/www/assets/` (SHA-256 identical to `crates/core/examples/Data/`) — later switched to `crates/core/examples/Data/` after review (§5.2).
+- No production-code changes (`rgba_to_gray`, `scale_param_isotropic`, detection/tracking untouched); no `expected-js.json` regen; no CHANGELOG edit.
+- New files carry the LGPL-3.0 header from `.claude/HEADER.txt`.
+- CI (D1): separate `wasm-test` job, parallel to `wasm-build`, same `actions/checkout` / `dtolnay/rust-toolchain` versions as `wasm-build`, `Swatinem/rust-cache` keyed for wasm32, `timeout-minutes: 20`, `wasm-pack test --node --release` from `crates/wasm`.
+- D2: scalar build in CI; SIMD (`RUSTFLAGS=-C target-feature=+simd128`, `--features simd`) measured once manually and documented. D3: no WASM↔native-Rust assertion.
+- STOP rule: if scalar WASM exceeds tolerance or is non-deterministic, or a preprocessing difference changes the matched id / eats the tolerance margin, stop and report before CI/docs/"Closes".
+
+#### Review Focus
+
+1. Sidecar entry missing or `first_match: null` → the test must **fail**, not skip (the native gate skips; the wasm gate must not pass vacuously).
+2. `detect()` returning `null` (no match) → fail with a message naming the fixture.
+3. JPEG decoded in a format other than RGB24 → fail loudly instead of building a garbage RGBA buffer.
+4. Decoded size ≠ 2000×1500 (fixture swapped) → fail before detection.
+5. A gate with no teeth → red phase must show a deliberate perturbation failing.
+
+#### Task 1: WASM parity test
+
+**Files:**
+- Create: `crates/wasm/tests/cross_stack_parity.rs`
+- Modify: `crates/wasm/Cargo.toml` (`[dev-dependencies]`: `jpeg-decoder = "0.3"`, `serde_json = "1"`)
+
+**Interfaces:**
+- Consumes: `WasmKpmHandle::new(&[u8], i32, i32)`, `load_ref_data(&[u8])`, `detect(&[u8]) -> Result<JsValue, JsValue>` returning `{ pose: [f32; 12], page: i32, error: f32 }` or `null`.
+- Produces: `#[wasm_bindgen_test] fn wasm_pose_matches_jsartoolkitnft()`; test-local `pose_diff(&[[f32;4];3], &[[f32;4];3]) -> (f32, f32)` identical to the native one.
+
+- [ ] **Step 1:** Write the test (`#![cfg(target_arch = "wasm32")]`): `include_bytes!` the three assets, `include_str!("../../../tools/jsartoolkitnft-bridge/expected-js.json")`, decode JPEG and `assert_eq!(info.pixel_format, PixelFormat::RGB24)` and dims `(2000, 1500)`, expand to RGBA (alpha 255), run new→load_ref_data→detect, `serde_wasm_bindgen::from_value` into a local `#[derive(Deserialize)] struct DetectResult { pose: Vec<f32>, page: i32, error: f32 }`, assert `page == js.first_match.id`, assert rot diff ≤ 0.08 and trans diff ≤ 10.0 with measured values in the messages, `console_log!` the diffs.
+- [ ] **Step 2 (red):** temporarily set the comparison tolerance to `0.0` → run `wasm-pack test --node --release -- --test cross_stack_parity -- --nocapture` (cargo-build args after the first `--`, test-runner args after the second) → Expected: FAIL with the measured diffs printed. Revert.
+- [ ] **Step 3 (green):** run `wasm-pack test --node --release` → Expected: 3 tests pass (2 in `kpm_detection`, 1 new). Run the new test 3× → identical diffs.
+- [ ] **Step 4:** native checks: `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- --deny warnings` (with `LIBCLANG_PATH="C:\Program Files\LLVM\bin"`).
+- [ ] **Step 5:** commit `test(wasm): cross-stack pose parity gate vs jsartoolkitNFT (#215)`.
+
+#### Task 2: Preprocessing investigation (scratch only, results → §5.4)
+
+- [ ] **Step 1:** Gray: on the decoded fixture compute max/mean |Δluma| for native-int `(77,150,29)>>8` vs scalar-float vs SIMD-int `(77,151,28)>>8`.
+- [ ] **Step 2:** Pose impact: run native `KpmHandle` + `RustFreakMatcher` with each luma (camera scaled with `scale_param_isotropic`-equivalent math) and diff each pose against JS.
+- [ ] **Step 3:** Camera: confirm `camera_para.dat` is 640×480, and that per-row sx/sy scaling and `scale_param_isotropic` produce bit-identical `mat` for 2000×1500; note whether `dist_factor` is rescaled by either.
+- [ ] **Step 4:** SIMD run: `RUSTFLAGS="-C target-feature=+simd128" wasm-pack test --node --release -- --features simd` → record diffs.
+- [ ] **Step 5:** Apply the STOP rule; otherwise continue.
+
+#### Task 3: CI + docs
+
+**Files:** Modify `.github/workflows/ci.yml`, this doc (§5.2–5.5), `tools/jsartoolkitnft-bridge/README.md`, `README.md` (roadmap #215 line).
+
+- [ ] **Step 1:** Add the `wasm-test` job per Global Constraints.
+- [ ] **Step 2:** Write §5.2 method, §5.3 results (scalar + SIMD), §5.4 findings, §5.5 how to run; bridge README "second consumer" note; README roadmap #215 → done.
+- [ ] **Step 3:** CLAUDE.md §5 checks + `wasm-pack test --node --release` green; commit `chore(ci): …` and `doc(wasm): …`.
+- [ ] **Step 4:** Code review, push, PR into `dev` titled `test(wasm): cross-stack pose parity gate vs jsartoolkitNFT (#215 Goal 6)`, body "Closes #215", Goal 5 commits 9653dfb, 4c94cf5, afa23f7, follow-up proposal (in-browser side-by-side page).
+
+### 5.2 Method
+
+`crates/wasm/tests/cross_stack_parity.rs` is a `wasm-bindgen-test` that runs under Node (`wasm-pack test --node --release`):
+
+1. **Inputs** — `camera_para.dat`, `pinball.fset3` and `pinball-demo.jpg` are baked in with `include_bytes!` from `crates/core/examples/Data/` — the same files the native gate reads and the jsartoolkitNFT bridge fed to jsartoolkitNFT — so the gate and its reference always share one copy of the inputs (the browser demo's byte-identical copies in `crates/wasm/www/assets/` are not used by the test). The sidecar `tools/jsartoolkitnft-bridge/expected-js.json` is baked in with `include_str!`, so a regenerated sidecar is picked up automatically.
+2. **Frame** — the JPEG is decoded in-wasm with `jpeg-decoder` 0.3 (the crate/version core already uses); the test asserts RGB24 and 2000×1500, then expands to RGBA with α = 255, i.e. what a canvas `ImageData` would hold.
+3. **Pipeline** — only the public JS-facing binding is used: `WasmKpmHandle::new(camera, 2000, 1500)` → `load_ref_data(fset3)` → `detect(rgba)`. The returned `JsValue` is read back with `serde_wasm_bindgen::from_value` into a mirror of `{ pose, page, error }`. This exercises the same preprocessing functions (`rgba_to_gray`, `scale_param_isotropic`) and wasm32 codegen a browser consumer gets — with two caveats: the frame comes from `jpeg-decoder`, not the browser's image decoder (§5.4 c), and CI runs only the scalar build while the npm package also ships the SIMD build (measured manually, §5.3).
+4. **Metric** — identical to the native gate (`crates/core/tests/cross_stack_parity.rs`): tier-1 matched page id must equal the JS `first_match.id`; then element-wise max |Δ| over the nine rotation elements and, separately, the three translation elements. The two poses compared are not the same kind: the Rust side is a **KPM-only** pose, the JS `first_match.pose` is **AR2-tracked** (§5.3.1).
+5. **Tolerances** — the native gate's, unchanged: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` mm. They are sized empirically to cover the observed Rust/C++-vs-JS gap (inter-stack BHC envelope plus the KPM-vs-AR2-tracked reference difference and the other contributors in §5.3.1); their rationale lives with the native constants, and the WASM gate does not get its own envelope.
+6. **No vacuous pass** — unlike the native gate (which skips a frame without `first_match`), a missing sidecar entry, a missing `first_match`, a `null` detection or a non-finite pose element (NaN/∞ would otherwise slip through the `max`-based metric) fails the test.
+
+### 5.3 Results
+
+Fixture `pinball-demo.jpg`, reference `@webarkit/jsartoolkit-nft@1.10.0` (JS `first_match.error` 0.7387, an AR2 tracking error — not comparable with the KPM error column below). Each build was run ≥ 2× with bit-identical output.
+
+| Build | page (JS = 0) | KPM error | max rot Δ vs JS (tol 0.08) | max trans Δ vs JS (tol 10 mm) |
+|---|---|---|---|---|
+| WASM scalar (CI) | 0 | 3.6187 | **0.022938** | **5.9234 mm** |
+| WASM SIMD (`+simd128`, `--features simd`) | 0 | 3.6190 | 0.022936 | 5.9225 mm |
+
+Headroom: rotation uses ~29 % of its tolerance, translation ~59 %. The worst rotation element is `pose[2][1]` (WASM 0.36364 vs JS 0.34070, Δ 0.022938); the worst translation element is `t_z` (589.99 vs 584.07 mm, ~1 %). For context, the native gate's docs record ~0.058 worst-case rotation drift for native C++ vs this same JS reference — the WASM build sits well inside the envelope that gate already accepts.
+
+Red phase: with both tolerances temporarily set to 0 the test failed on the rotation assert with the numbers above, confirming the gate has teeth.
+
+#### 5.3.1 Why a residual gap exists: KPM pose vs AR2-tracked pose
+
+The gate compares two different kinds of pose. The Rust side (`WasmKpmHandle::detect` here, `kpm_matching` in the native gate) stops after KPM. The JS reference goes one step further. Verified in the `@webarkit/jsartoolkit-nft@1.10.0` sources (`src/ARControllerNFT_node.ts` and `emscripten/ARToolKitJS.cpp` at tag `1.10.0`):
+
+1. `ARControllerNFT.process()` calls `detectNFTMarker()`: `kpmMatching` → `kpmGetResult` → for a valid result, `ar2SetInitTrans(surfaceSet[page], kpmResult.camPose)`.
+2. In the same `process()` call it calls `getNFTMarker(i)`, i.e. `getNFTMarkerInfo`, which runs `ar2TrackingMod` on the **same frame** and returns its refined `trans` as `pose`. `withFiltering` defaults to `false`, so the pose is not low-pass filtered.
+3. If tracking fails, `detectedPage` resets to −2 and `found = 0`. The `getNFTMarker` event is dispatched only `if (nftMarkerInfo.found)`.
+
+So the sidecar's `first_match` (`found = 1`, `error = 0.7387`) is the **AR2-tracked pose** after one tracking pass seeded by KPM, and its `error` is AR2's template-matching error. **This is the leading explanation of the residual gap** (a hypothesis, not yet measured): AR2 refines the KPM pose against the image templates, so even a bit-identical KPM stage would not reproduce the JS pose.
+
+**Other contributors — not isolated.**
+
+- **Lens distortion.** Neither Rust gate undistorts: both build `ARParamLT::new_basic` (identity observed↔ideal LUT) and do not rescale `dist_factor`. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`), which affects both its KPM keypoints and AR2's template projection (§5.4).
+- **Emscripten-vs-native arithmetic in jsartoolkitNFT's C++.** Possible, but not measured here. The ~10⁻⁵ native↔WASM delta in §5.4 (a) compares *Rust* native with *Rust* wasm32; it says nothing about jsartoolkitNFT's C++ compiled by Emscripten vs native C++, so it neither confirms nor rules this out.
+
+None of this split has been measured. Rust's own `ar2_tracking` gives no AR2 pose to compare on this frame yet: `simple_nft` gets `Err(-3)`, which `ar2_tracking` returns *before* any pose fitting when fewer than three template features are matched (`num < 3`, `crates/core/src/ar2/tracking.rs`) — i.e. missing correspondences on this frame, not a pose-solver convergence failure. The tolerances (`POSE_ROT_TOL` 0.08, `POSE_TRANS_TOL` 10 mm) are unchanged; they are sized empirically and cover the combined gap without attributing it to any single cause.
+
+**Follow-up that would quantify it:** capture jsartoolkitNFT's raw KPM pose and its first AR2-tracked pose on the same frame and compare the Rust pose against both. The JS API does not expose the KPM pose (`detectNFTMarker` returns only the result count), so this needs an extra export or an instrumented jsartoolkitNFT build. It is folded into the planned AR2 tracking (−3) investigation.
+
+### 5.4 Findings — preprocessing differences vs the native gate
+
+Measured with throw-away scratch code (native `KpmHandle` + `RustFreakMatcher`, release build, Windows x86-64; not committed). None changes the matched id or meaningfully eats the tolerance margin, so no production code was changed.
+
+**(a) Gray conversion — three formulas, all within 1 grey level.**
+
+| Path | Formula |
+|---|---|
+| Native gate | integer `(77R + 150G + 29B) >> 8` (truncating) |
+| WASM scalar (`rgba_to_gray_scalar`) | float `0.2989R + 0.5870G + 0.1140B + 0.5` |
+| WASM SIMD (`rgba_to_gray_simd_wasm`, `simd-image` + simd128) | integer `(77R + 151G + 28B + 128) >> 8` (rounding) |
+
+On the fixture, max |Δluma| = 1 for every pair; native-int vs float differ on 36.0 % of pixels, float vs SIMD-rounded on 9.1 % (verified: the SIMD build's output equals the rounded formula on 100 % of pixels). Pose impact, native pipeline, same camera:
+
+| Luma fed to native Rust KPM | page | KPM error | rot Δ vs JS | trans Δ vs JS |
+|---|---|---|---|---|
+| native-gate int `(77,150,29)>>8` | 0 | 5.0903 | 0.025497 | 5.7585 mm |
+| WASM-scalar float | 0 | 3.6191 | 0.022936 | 5.9229 mm |
+| sensitivity probe: truncating `(77,151,28)>>8` | 0 | 5.0842 | 0.025469 | 5.7568 mm |
+
+Switching int ↔ float moves the pose by ≤ 0.0143 (rot) / 0.27 mm (trans) — a 1-grey-level change on a third of the pixels reshuffles a few FREAK keypoints, nothing more. It changes the KPM reprojection error noticeably (5.09 vs 3.62) but not the gate outcome. **Native Rust fed the same float luma as WASM agrees with the WASM scalar pose to 1.8 × 10⁻⁵ (rot) / 0.0005 mm (trans)**: the wasm32 codegen of the KPM pipeline is effectively native-equivalent.
+
+**(b) Camera parameters — bit-identical for this fixture.** `camera_para.dat` is 640×480. The native gate scales row 0 by `sx = 2000/640` and row 1 by `sy = 1500/480`; `scale_param_isotropic` scales focal/skew by `h/ysize` and principal point/translation by per-axis ratios. Both ratios are exactly 3.125 in f64, so all eight scaled `mat` entries are bit-identical (checked with `to_bits()`). The paths diverge only for frames whose aspect differs from the calibration's 4:3 (e.g. 16:9 webcams), which is precisely the case `scale_param_isotropic` exists for (§2.2.1).
+
+**Shared by both Rust gates (not a WASM-vs-native difference):** neither path rescales `dist_factor`, and both build `ARParamLT::new_basic` (identity observed↔ideal lookup table), so KPM keypoints are not undistorted. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`) from the rescaled parameters. This is a possible contributor to the residual Rust/C++-vs-JS gap — the leading hypothesis is that the JS reference is AR2-tracked (§5.3.1); neither is isolated — and a candidate follow-up, out of scope here.
+
+**(c) JPEG decode differs per build.** `jpeg-decoder` has per-architecture IDCT/colour paths: the decoded RGB bytes differ between native x86-64, wasm32 scalar and wasm32 simd128 (different FNV hashes). The end-to-end numbers in §5.3 already include this; combined with codegen it accounts for the 1.8 × 10⁻⁵ native↔WASM delta above. The JS reference itself was decoded by `sharp` (libjpeg-turbo), a fourth decoder.
+
+### 5.5 How to run locally
+
+From `crates/wasm` (needs `wasm-pack` and the `wasm32-unknown-unknown` target; no C++ toolchain or submodule needed):
+
+```sh
+# scalar build — what CI runs (job `wasm-test`)
+wasm-pack test --node --release
+
+# print the measured diffs
+wasm-pack test --node --release -- --test cross_stack_parity -- --nocapture
+
+# SIMD build (manual; not in CI)
+RUSTFLAGS="-C target-feature=+simd128" \
+  wasm-pack test --node --release -- --features simd --test cross_stack_parity -- --nocapture
+```
+
+Arguments after the first `--` go to `cargo build`; arguments after the second `--` go to the wasm-bindgen test runner. If the test fails after a sidecar regeneration, compare against the native gate first — both consume the same `expected-js.json`.

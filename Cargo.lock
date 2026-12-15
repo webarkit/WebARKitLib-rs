@@ -2149,9 +2149,11 @@ name = "webarkitlib-wasm"
 version = "0.8.1"
 dependencies = [
  "console_error_panic_hook",
+ "jpeg-decoder",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",
  "web-sys",

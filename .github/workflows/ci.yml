@@ -238,6 +238,39 @@ jobs:
         name: wasm-package
         path: crates/wasm/pkg
 
+  # Headless wasm tests under Node (#215 Goal 6): runs every
+  # crates/wasm/tests/*.rs wasm-bindgen-test, including the cross-stack
+  # pose-parity gate against jsartoolkitNFT (cross_stack_parity.rs).
+  # Scalar build only; the SIMD build is a documented manual run
+  # (docs/design/issue-215-wasm-video-nft.md §5.5). `--release` is
+  # required: a debug wasm KPM pass on the 2000x1500 fixture is too slow.
+  wasm-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - name: Rust Cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: wasm32
+        # Same rationale as kpm-build (#134): don't cache cargo-installed
+        # binaries; wasm-pack is installed fresh below.
+        cache-bin: false
+
+    - name: Install wasm-pack
+      run: |
+        curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+    - name: Run wasm tests (Node, release)
+      working-directory: crates/wasm
+      run: wasm-pack test --node --release
+
   native-example:
     runs-on: ubuntu-latest
     steps:
