@@ -51,8 +51,8 @@
 //! with at least 3 matched templates.
 //!
 //! The call still ends at the ICP error check (`Err(-4)`) for now. The
-//! converged error is about 9, against the default `tracking_thresh` of 2.0,
-//! because:
+//! converged error is 4.8–9.9 (median 6.9 over 50 runs), against the
+//! default `tracking_thresh` of 2.0, because:
 //! - `icp_point_robust` is an unported stub, and C's 0.8/0.6/0.4/0.0
 //!   inlier-probability ladder is shortened (#252);
 //! - the AR2 parameter values differ from jsartoolkitNFT (#253).
@@ -62,8 +62,8 @@
 //! both accepted, so landing #252 does not need to flip this test.
 //!
 //! The match count is only a lower bound. Template selection past the
-//! fourth template is random (as in C), so the count varies per run:
-//! 9–10 measured over 12 runs.
+//! fourth template is random (as in C; see #257), so the count varies per
+//! run: 7–8 measured over 50 runs.
 
 use std::io::Cursor;
 use std::path::Path;
