@@ -291,8 +291,12 @@ fn main() {
                 }
                 Err(code) => {
                     arlog_w!("  ✗ AR2 tracking returned error code: {}", code);
-                    arlog_i!("    (This is expected for a single static frame —");
-                    arlog_i!("     AR2 tracking typically needs multi-frame continuity.)");
+                    // -3: fewer than 3 templates matched; -4: the ICP pose
+                    // error stayed above tracking_thresh. See #251.
+                    arlog_i!("    (-3 = fewer than 3 templates matched; -4 = ICP pose error");
+                    arlog_i!("     above tracking_thresh. On pinball the first frame currently");
+                    arlog_i!("     ends at -4 until robust ICP (#252) and the AR2 parameter");
+                    arlog_i!("     work (#253) land.)");
                     arlog_i!("  The KPM initial pose above is still valid and usable.");
                 }
             }

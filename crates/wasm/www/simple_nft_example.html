@@ -351,12 +351,14 @@
                 statusEl.innerText = `Status: Tracking ✓ (error=${result.error.toFixed(4)}, ${elapsed.toFixed(1)}ms)`;
                 statusEl.className = 'status success';
             } else {
-                output += `Tracking lost — not enough template matches.\n`;
-                output += `(This is expected for a single static image;\n`;
-                output += ` AR2 tracking needs multi-frame continuity.)\n`;
+                output += `Tracking lost — too few template matches, or the\n`;
+                output += `ICP pose error stayed above the tracking threshold.\n`;
+                output += `(On a single static frame this is currently expected\n`;
+                output += ` until robust ICP (#252) and the AR2 parameter work\n`;
+                output += ` (#253) land; it is not a multi-frame requirement.)\n`;
                 output += `\nThe initial pose from KPM is still valid.`;
 
-                statusEl.innerText = `Status: Tracking lost (expected for static image)`;
+                statusEl.innerText = `Status: Tracking lost (see #252 / #253)`;
                 statusEl.className = 'status';
             }
 
