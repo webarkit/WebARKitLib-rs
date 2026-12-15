@@ -1751,8 +1751,8 @@ pub fn ar2_get_best_matching_sub_fine(
     if vlen == 0 {
         *val = 0;
     } else {
-        *val = (sum3.wrapping_mul(100) / mtemp.vlen).wrapping_mul(100)
-            / (vlen as f32).sqrt() as i32;
+        *val =
+            (sum3.wrapping_mul(100) / mtemp.vlen).wrapping_mul(100) / (vlen as f32).sqrt() as i32;
     }
 
     Ok(())
@@ -1860,13 +1860,25 @@ mod tests {
 
     #[test]
     fn get_triangle_area_is_unsigned() {
-        assert_close(get_triangle_area([0.0, 0.0], [4.0, 0.0], [0.0, 3.0]), 6.0, 1e-6);
-        assert_close(get_triangle_area([0.0, 0.0], [0.0, 3.0], [4.0, 0.0]), 6.0, 1e-6);
+        assert_close(
+            get_triangle_area([0.0, 0.0], [4.0, 0.0], [0.0, 3.0]),
+            6.0,
+            1e-6,
+        );
+        assert_close(
+            get_triangle_area([0.0, 0.0], [0.0, 3.0], [4.0, 0.0]),
+            6.0,
+            1e-6,
+        );
     }
 
     #[test]
     fn get_triangle_area_of_collinear_points_is_zero() {
-        assert_close(get_triangle_area([0.0, 0.0], [1.0, 1.0], [2.0, 2.0]), 0.0, 1e-6);
+        assert_close(
+            get_triangle_area([0.0, 0.0], [1.0, 1.0], [2.0, 2.0]),
+            0.0,
+            1e-6,
+        );
     }
 
     #[test]
@@ -1981,13 +1993,8 @@ mod tests {
         let mut candidate = vec![AR2TemplateCandidate::default(); AR2_TRACKING_CANDIDATE_MAX + 1];
         let mut candidate2 = candidate.clone();
 
-        let res = extract_visible_features(
-            &lt,
-            &wtrans1,
-            &surface_set,
-            &mut candidate,
-            &mut candidate2,
-        );
+        let res =
+            extract_visible_features(&lt, &wtrans1, &surface_set, &mut candidate, &mut candidate2);
 
         assert_eq!(res, Err("Feature candidates overflow"));
         assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX].flag, -1);

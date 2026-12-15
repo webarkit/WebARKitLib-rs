@@ -63,7 +63,7 @@
 //!
 //! The match count is only a lower bound. Template selection past the
 //! fourth template is random (as in C), so the count varies per run:
-//! 9–10 measured over 12 runs.
+//! 9â€“10 measured over 12 runs.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -116,7 +116,7 @@ fn first_frame_reaches_icp_stage() {
     param.xsize = width;
     param.ysize = height;
 
-    // KPM detection → initial pose.
+    // KPM detection â†’ initial pose.
     let mut ref_data = KpmRefDataSet::load(&data_dir.join("pinball.fset3")).expect("pinball.fset3");
     ref_data.change_page_no(KPM_CHANGE_PAGE_NO_ALL_PAGES, 0);
     let backend = RustFreakMatcher::new(width, height).expect("RustFreakMatcher");
@@ -131,8 +131,8 @@ fn first_frame_reaches_icp_stage() {
     let (cam_pose, _page, _kpm_err) = kpm.get_pose().expect("KPM must detect pinball");
     let cam_pose = *cam_pose;
 
-    // AR2 tracking on the same frame — the FIRST call after set_init_trans.
-    let mut surface_set = ar2_read_surface_set(&data_dir.join("pinball")).expect("surface set");
+    // AR2 tracking on the same frame â€” the FIRST call after set_init_trans.
+    let mut surface_set = ar2_read_surface_set(data_dir.join("pinball")).expect("surface set");
     surface_set.set_init_trans(&cam_pose);
 
     let mut ar2 = AR2Handle::new(width, height, ARPixelFormat::MONO);
