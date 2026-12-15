@@ -158,10 +158,11 @@ async function main() {
             'agrees across JS / native-C++ / Rust. first_match.pose is ' +
             'the AR2-tracked pose (KPM + ar2SetInitTrans, then ' +
             'ar2TrackingMod on the same frame), while the Rust gates ' +
-            'compare a KPM-only pose against it. That is the expected ' +
-            'main source of the ~0.02-0.06 rotation-element gap; the ' +
-            'Rust side building no lens-distortion LUT is a secondary ' +
-            'contributor. Regenerate this ' +
+            'compare a KPM-only pose against it. That is the leading ' +
+            '(unmeasured) explanation of the ~0.02-0.06 rotation-element ' +
+            'gap; no lens-distortion LUT on the Rust side and ' +
+            'Emscripten-vs-native C++ arithmetic are possible, ' +
+            'unisolated contributors. Regenerate this ' +
             'sidecar whenever the @webarkit/jsartoolkit-nft dependency ' +
             'in package.json is bumped.',
         per_frame: results,

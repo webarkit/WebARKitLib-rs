@@ -188,7 +188,7 @@ In the upstream `jsartoolkitNFT` reference implementation (`examples/threejs_wor
 #### Global Constraints
 
 - Tolerances are copied verbatim and never loosened: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` (mm).
-- Fixture: `pinball-demo.jpg`, 2000×1500; `camera_para.dat` + `pinball.fset3` from `crates/wasm/www/assets/` (SHA-256 identical to `crates/core/examples/Data/`).
+- Fixture: `pinball-demo.jpg`, 2000×1500; `camera_para.dat` + `pinball.fset3` from `crates/wasm/www/assets/` (SHA-256 identical to `crates/core/examples/Data/`) — later switched to `crates/core/examples/Data/` after review (§5.2).
 - No production-code changes (`rgba_to_gray`, `scale_param_isotropic`, detection/tracking untouched); no `expected-js.json` regen; no CHANGELOG edit.
 - New files carry the LGPL-3.0 header from `.claude/HEADER.txt`.
 - CI (D1): separate `wasm-test` job, parallel to `wasm-build`, same `actions/checkout` / `dtolnay/rust-toolchain` versions as `wasm-build`, `Swatinem/rust-cache` keyed for wasm32, `timeout-minutes: 20`, `wasm-pack test --node --release` from `crates/wasm`.
@@ -240,11 +240,11 @@ In the upstream `jsartoolkitNFT` reference implementation (`examples/threejs_wor
 
 `crates/wasm/tests/cross_stack_parity.rs` is a `wasm-bindgen-test` that runs under Node (`wasm-pack test --node --release`):
 
-1. **Inputs** — `camera_para.dat`, `pinball.fset3` and `pinball-demo.jpg` are baked in with `include_bytes!` from `crates/wasm/www/assets/` (SHA-256 byte-identical to `crates/core/examples/Data/`, which the native gate and the jsartoolkitNFT bridge read). The sidecar `tools/jsartoolkitnft-bridge/expected-js.json` is baked in with `include_str!`, so a regenerated sidecar is picked up automatically.
+1. **Inputs** — `camera_para.dat`, `pinball.fset3` and `pinball-demo.jpg` are baked in with `include_bytes!` from `crates/core/examples/Data/` — the same files the native gate reads and the jsartoolkitNFT bridge fed to jsartoolkitNFT — so the gate and its reference always share one copy of the inputs (the browser demo's byte-identical copies in `crates/wasm/www/assets/` are not used by the test). The sidecar `tools/jsartoolkitnft-bridge/expected-js.json` is baked in with `include_str!`, so a regenerated sidecar is picked up automatically.
 2. **Frame** — the JPEG is decoded in-wasm with `jpeg-decoder` 0.3 (the crate/version core already uses); the test asserts RGB24 and 2000×1500, then expands to RGBA with α = 255, i.e. what a canvas `ImageData` would hold.
 3. **Pipeline** — only the public JS-facing binding is used: `WasmKpmHandle::new(camera, 2000, 1500)` → `load_ref_data(fset3)` → `detect(rgba)`. The returned `JsValue` is read back with `serde_wasm_bindgen::from_value` into a mirror of `{ pose, page, error }`. This exercises the same preprocessing functions (`rgba_to_gray`, `scale_param_isotropic`) and wasm32 codegen a browser consumer gets — with two caveats: the frame comes from `jpeg-decoder`, not the browser's image decoder (§5.4 c), and CI runs only the scalar build while the npm package also ships the SIMD build (measured manually, §5.3).
 4. **Metric** — identical to the native gate (`crates/core/tests/cross_stack_parity.rs`): tier-1 matched page id must equal the JS `first_match.id`; then element-wise max |Δ| over the nine rotation elements and, separately, the three translation elements. The two poses compared are not the same kind: the Rust side is a **KPM-only** pose, the JS `first_match.pose` is **AR2-tracked** (§5.3.1).
-5. **Tolerances** — the native gate's, unchanged: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` mm. Their rationale (inter-stack BHC envelope plus Emscripten-vs-native arithmetic drift in the JS reference) lives with the native constants; the WASM gate does not get its own envelope.
+5. **Tolerances** — the native gate's, unchanged: `POSE_ROT_TOL = 0.08`, `POSE_TRANS_TOL = 10.0` mm. They are sized empirically to cover the observed Rust/C++-vs-JS gap (inter-stack BHC envelope plus the KPM-vs-AR2-tracked reference difference and the other contributors in §5.3.1); their rationale lives with the native constants, and the WASM gate does not get its own envelope.
 6. **No vacuous pass** — unlike the native gate (which skips a frame without `first_match`), a missing sidecar entry, a missing `first_match`, a `null` detection or a non-finite pose element (NaN/∞ would otherwise slip through the `max`-based metric) fails the test.
 
 ### 5.3 Results
@@ -268,11 +268,16 @@ The gate compares two different kinds of pose. The Rust side (`WasmKpmHandle::de
 2. In the same `process()` call it calls `getNFTMarker(i)`, i.e. `getNFTMarkerInfo`, which runs `ar2TrackingMod` on the **same frame** and returns its refined `trans` as `pose`. `withFiltering` defaults to `false`, so the pose is not low-pass filtered.
 3. If tracking fails, `detectedPage` resets to −2 and `found = 0`. The `getNFTMarker` event is dispatched only `if (nftMarkerInfo.found)`.
 
-So the sidecar's `first_match` (`found = 1`, `error = 0.7387`) is the **AR2-tracked pose** after one tracking pass seeded by KPM, and its `error` is AR2's template-matching error. **This is the primary explanation of the residual gap**: AR2 refines the KPM pose against the image templates, so even a bit-identical KPM stage would not reproduce the JS pose.
+So the sidecar's `first_match` (`found = 1`, `error = 0.7387`) is the **AR2-tracked pose** after one tracking pass seeded by KPM, and its `error` is AR2's template-matching error. **This is the leading explanation of the residual gap** (a hypothesis, not yet measured): AR2 refines the KPM pose against the image templates, so even a bit-identical KPM stage would not reproduce the JS pose.
 
-**Secondary contributor — lens distortion.** Neither Rust gate undistorts: both build `ARParamLT::new_basic` (identity observed↔ideal LUT) and do not rescale `dist_factor`. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`), which affects both its KPM keypoints and AR2's template projection (§5.4).
+**Other contributors — not isolated.**
 
-This split has not been measured: Rust's own `ar2_tracking` does not converge from a single call on this static frame (`simple_nft` returns −3), so there is no Rust AR2 pose to compare yet. The tolerances (`POSE_ROT_TOL` 0.08, `POSE_TRANS_TOL` 10 mm) are unchanged. They are sized empirically and already cover the combined gap. They are **not** a measure of Emscripten-vs-native arithmetic drift: the native↔WASM codegen difference measured in §5.4 (a) is ~10⁻⁵.
+- **Lens distortion.** Neither Rust gate undistorts: both build `ARParamLT::new_basic` (identity observed↔ideal LUT) and do not rescale `dist_factor`. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`), which affects both its KPM keypoints and AR2's template projection (§5.4).
+- **Emscripten-vs-native arithmetic in jsartoolkitNFT's C++.** Possible, but not measured here. The ~10⁻⁵ native↔WASM delta in §5.4 (a) compares *Rust* native with *Rust* wasm32; it says nothing about jsartoolkitNFT's C++ compiled by Emscripten vs native C++, so it neither confirms nor rules this out.
+
+None of this split has been measured. Rust's own `ar2_tracking` gives no AR2 pose to compare on this frame yet: `simple_nft` gets `Err(-3)`, which `ar2_tracking` returns *before* any pose fitting when fewer than three template features are matched (`num < 3`, `crates/core/src/ar2/tracking.rs`) — i.e. missing correspondences on this frame, not a pose-solver convergence failure. The tolerances (`POSE_ROT_TOL` 0.08, `POSE_TRANS_TOL` 10 mm) are unchanged; they are sized empirically and cover the combined gap without attributing it to any single cause.
+
+**Follow-up that would quantify it:** capture jsartoolkitNFT's raw KPM pose and its first AR2-tracked pose on the same frame and compare the Rust pose against both. The JS API does not expose the KPM pose (`detectNFTMarker` returns only the result count), so this needs an extra export or an instrumented jsartoolkitNFT build. It is folded into the planned AR2 tracking (−3) investigation.
 
 ### 5.4 Findings — preprocessing differences vs the native gate
 
@@ -298,7 +303,7 @@ Switching int ↔ float moves the pose by ≤ 0.0143 (rot) / 0.27 mm (trans) —
 
 **(b) Camera parameters — bit-identical for this fixture.** `camera_para.dat` is 640×480. The native gate scales row 0 by `sx = 2000/640` and row 1 by `sy = 1500/480`; `scale_param_isotropic` scales focal/skew by `h/ysize` and principal point/translation by per-axis ratios. Both ratios are exactly 3.125 in f64, so all eight scaled `mat` entries are bit-identical (checked with `to_bits()`). The paths diverge only for frames whose aspect differs from the calibration's 4:3 (e.g. 16:9 webcams), which is precisely the case `scale_param_isotropic` exists for (§2.2.1).
 
-**Shared by both Rust gates (not a WASM-vs-native difference):** neither path rescales `dist_factor`, and both build `ARParamLT::new_basic` (identity observed↔ideal lookup table), so KPM keypoints are not undistorted. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`) from the rescaled parameters. This is a **secondary** contributor to the residual Rust/C++-vs-JS gap — the primary one is that the JS reference is AR2-tracked (§5.3.1) — and a candidate follow-up, out of scope here.
+**Shared by both Rust gates (not a WASM-vs-native difference):** neither path rescales `dist_factor`, and both build `ARParamLT::new_basic` (identity observed↔ideal lookup table), so KPM keypoints are not undistorted. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`) from the rescaled parameters. This is a possible contributor to the residual Rust/C++-vs-JS gap — the leading hypothesis is that the JS reference is AR2-tracked (§5.3.1); neither is isolated — and a candidate follow-up, out of scope here.
 
 **(c) JPEG decode differs per build.** `jpeg-decoder` has per-architecture IDCT/colour paths: the decoded RGB bytes differ between native x86-64, wasm32 scalar and wasm32 simd128 (different FNV hashes). The end-to-end numbers in §5.3 already include this; combined with codegen it accounts for the 1.8 × 10⁻⁵ native↔WASM delta above. The JS reference itself was decoded by `sharp` (libjpeg-turbo), a fourth decoder.
 

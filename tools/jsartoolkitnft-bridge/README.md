@@ -19,8 +19,9 @@ bakes the same file in with `include_str!` and gates the WASM build
 in the `wasm-test` CI job. After a regen, run both gates
 (`cargo test --features ffi-backend --test cross_stack_parity` on Linux in
 `crates/core`, and `wasm-pack test --node --release` in `crates/wasm`).
-The WASM test reads the fixture assets from `crates/wasm/www/assets/`,
-which must stay byte-identical to `crates/core/examples/Data/`. Unlike
+The WASM test bakes in the fixture assets from `crates/core/examples/Data/`
+(the directory this bridge feeds to jsartoolkitNFT), so it and the sidecar
+always share one copy of the inputs. Unlike
 the native gate, the WASM gate **fails** (rather than skips) a fixture
 whose `first_match` is missing.
 The WASM gate covers only `pinball-demo.jpg` (it bakes the image in
@@ -110,9 +111,10 @@ and `pose` is the **AR2-tracked** pose. `error` (0.7387 on
 `pinball-demo.jpg`) is the AR2 tracking error, not a KPM reprojection
 error. Both Rust gates compare a **KPM-only** pose (`kpm_matching` /
 `WasmKpmHandle::detect`) against it. That KPM-vs-AR2 difference is the
-expected main source of the residual pose gap the gate tolerances absorb.
-The Rust paths building no lens-distortion LUT (`ARParamLT::new_basic`)
-is a secondary contributor. See
+leading (unmeasured) explanation of the residual pose gap the gate
+tolerances absorb. Other possible contributors, not isolated: the Rust
+paths build no lens-distortion LUT (`ARParamLT::new_basic`), and
+Emscripten-vs-native arithmetic in jsartoolkitNFT's C++. See
 [`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md)
 §5.3.1.
 

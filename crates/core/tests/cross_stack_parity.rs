@@ -50,9 +50,11 @@
 //! then `getNFTMarker(i)`, which runs `ar2TrackingMod` on the same
 //! frame. The event fires only if that tracking succeeds, and its
 //! `error` is the AR2 tracking error. That KPM-vs-AR2 difference is the
-//! main expected source of the residual pose gap. The Rust side building
-//! no lens-distortion LUT (`ARParamLT::new_basic`) is a secondary
-//! contributor. See `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
+//! leading (unmeasured) explanation of the residual pose gap. Other
+//! possible contributors, not isolated: no lens-distortion LUT on the
+//! Rust side (`ARParamLT::new_basic`), and Emscripten-vs-native
+//! arithmetic in jsartoolkitNFT's C++. See
+//! `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
 //!
 //! ## What this test detects
 //!
@@ -119,14 +121,15 @@ use webarkitlib_rs::types::{ARParam, ARParamLT};
 ///   `@webarkit/jsartoolkit-nft@1.10.0` (the first post-#39 rebuild).
 ///   On `pinball-demo.jpg`, JS-WASM and native C++ agree on
 ///   `matched_id` (the std::map fix worked) but the 3×4 pose differs
-///   by ~0.058 on the worst rotation element. The main expected cause
-///   is that the JS reference is an **AR2-tracked** pose while this
-///   gate's poses are **KPM-only** (see the module docs).
-///   Secondary: no lens-distortion LUT on the Rust side. This was
-///   originally attributed to Emscripten-vs-native arithmetic drift
-///   (Eigen SIMD codegen, libc++ vs libstdc++/MSVC math), but the
-///   #215 Goal 6 measurements put native↔wasm32 codegen drift of the
-///   KPM pipeline at ~10⁻⁵, far too small to explain it.
+///   by ~0.058 on the worst rotation element. The leading (unmeasured)
+///   explanation is that the JS reference is an **AR2-tracked** pose
+///   while this gate's poses are **KPM-only** (see the module docs).
+///   Other possible contributors, not isolated: no lens-distortion LUT
+///   on the Rust side, and Emscripten-vs-native arithmetic drift in
+///   jsartoolkitNFT's C++ (Eigen SIMD codegen, libc++ vs
+///   libstdc++/MSVC math) — the cause this was originally attributed
+///   to. The #215 Goal 6 native↔wasm32 delta (~10⁻⁵) measures *Rust*
+///   codegen only, so it neither confirms nor rules out the C++ one.
 ///
 /// 0.08 is `~1.4×` the worst observed diff — modest headroom without
 /// being loose. Was 0.05 pre-#173-merge-prep; widened after seeing
