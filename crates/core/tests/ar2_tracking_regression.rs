@@ -146,8 +146,8 @@ fn first_frame_reaches_icp_stage() {
 
     // AR2Handle has no Drop: release what we handed it.
     icp_delete_handle(&mut ar2.icp_handle).expect("icp_delete_handle");
-    // SAFETY: `cparam_lt` came from Box::into_raw above, is not aliased,
-    // and is freed exactly once here.
+    // `cparam_lt` came from Box::into_raw above and nothing else owns it.
+    // SAFETY: the pointer is valid, unaliased, and freed exactly once here.
     unsafe { drop(Box::from_raw(ar2.cparam_lt)) };
     ar2.cparam_lt = std::ptr::null_mut();
 
