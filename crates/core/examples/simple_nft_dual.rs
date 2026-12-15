@@ -663,8 +663,12 @@ fn main() {
             }
         }
         Err(code) => {
+            // -3: fewer than 3 templates matched; -4: the ICP pose error
+            // stayed above tracking_thresh. See #251.
             arlog_i!(
-                "  AR2 tracking returned error code: {} (expected for a single static frame)",
+                "  AR2 tracking returned error code: {} (-3 = fewer than 3 templates matched; \
+                 -4 = ICP pose error above tracking_thresh, the current first-frame result \
+                 on pinball until #252 and #253 land)",
                 code
             );
             arlog_i!("  The KPM initial pose above is still valid and usable.");

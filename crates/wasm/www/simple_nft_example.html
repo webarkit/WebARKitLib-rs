@@ -336,11 +336,20 @@
             const rgba = new Uint8Array(imageData.data.buffer);
 
             const startTime = performance.now();
-            const result = nftHandle.track(rgba, canvas.width, canvas.height);
+            let result;
+            try {
+                result = nftHandle.track(rgba, canvas.width, canvas.height);
+            } catch (err) {
+                statusEl.innerText = `Status Error: ${err}`;
+                statusEl.className = 'status error';
+                console.error(err);
+                return;
+            }
             const elapsed = performance.now() - startTime;
 
             let output = `AR2 Tracking Result (${elapsed.toFixed(2)} ms):\n`;
             output += `  Found:    ${result.found}\n`;
+            output += `  Code:     ${result.code}\n`;
             output += `  Error:    ${result.error.toFixed(4)}\n`;
             output += `  ContNum:  ${result.cont_num}\n\n`;
 
@@ -351,13 +360,35 @@
                 statusEl.innerText = `Status: Tracking ✓ (error=${result.error.toFixed(4)}, ${elapsed.toFixed(1)}ms)`;
                 statusEl.className = 'status success';
             } else {
-                output += `Tracking lost — not enough template matches.\n`;
-                output += `(This is expected for a single static image;\n`;
-                output += ` AR2 tracking needs multi-frame continuity.)\n`;
-                output += `\nThe initial pose from KPM is still valid.`;
-
-                statusEl.innerText = `Status: Tracking lost (expected for static image)`;
+                switch (result.code) {
+                    case -2:
+                        output += `No active pose — the tracker was not run.\n`;
+                        output += `Click Detect (KPM) to set a new initial pose.\n`;
+                        statusEl.innerText = 'Status: No active pose — click Detect (KPM).';
+                        break;
+                    case -3:
+                        output += `Tracking lost — too few templates matched,\n`;
+                        output += `so no pose fit was attempted.\n`;
+                        statusEl.innerText = 'Status: Tracking lost (too few template matches).';
+                        break;
+                    case -4:
+                        output += `Tracking lost — a pose fit was attempted, but its\n`;
+                        output += `error stayed above the tracking threshold.\n`;
+                        output += `(Currently expected on the first frame until robust\n`;
+                        output += ` ICP (#252) and the AR2 parameter work (#253) land.)\n`;
+                        statusEl.innerText = 'Status: Tracking lost (pose fit error too high).';
+                        break;
+                    default:
+                        output += `Tracking lost on this frame.\n`;
+                        statusEl.innerText = 'Status: Tracking lost on this frame.';
+                }
+                if (result.code !== -2) {
+                    output += `\nTracking was reset: click Detect (KPM) to set a new pose.`;
+                }
                 statusEl.className = 'status';
+                // Any failure resets tracking (cont_num = 0): Track Frame stays
+                // disabled until Detect (KPM) sets a new initial pose.
+                btnTrack.disabled = true;
             }
 
             resultsEl.innerText = output;

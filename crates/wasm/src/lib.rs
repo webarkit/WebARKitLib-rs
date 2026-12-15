@@ -511,6 +511,18 @@ pub struct NFTTrackingResult {
     pub error: f32,
     /// Number of continuous tracking frames.
     pub cont_num: i32,
+    /// Outcome of this call:
+    ///
+    /// - `0`: tracked; `matrix` holds the refined pose.
+    /// - `-2`: no active pose. The tracker was **not** run; call
+    ///   `set_initial_pose` (e.g. with a KPM detection) first.
+    /// - `-3`: too few templates matched; no pose fit was attempted.
+    /// - `-4`: the pose fit ran, but its error stayed above the threshold.
+    /// - any other value: the raw `ar2_tracking` error code.
+    ///
+    /// After any failure tracking is reset (`cont_num == 0`), so the next
+    /// call returns `-2` until a new initial pose is set.
+    pub code: i32,
 }
 
 /// WebAssembly handle for NFT (Natural Feature Tracking).
@@ -529,6 +541,11 @@ pub struct NFTTrackingResult {
 /// const result = nft.track(rgbaFrame, width, height);
 /// if (result.found) {
 ///     // Use result.matrix (3x4 pose)
+/// } else if (result.code === -2) {
+///     // No active pose: run KPM detection and call set_initial_pose again.
+/// } else {
+///     // -3 = too few matches, -4 = pose fit error too high. Tracking was
+///     // reset, so the next track() returns -2 until a new pose is set.
 /// }
 /// ```
 #[wasm_bindgen]
@@ -665,16 +682,44 @@ impl WasmNFTHandle {
     ///
     /// # Arguments
     ///
-    /// * `frame` — RGBA pixel data of the camera frame.
-    /// * `width` — Frame width in pixels.
-    /// * `height` — Frame height in pixels.
+    /// * `frame` — RGBA pixel data of the camera frame (`width * height * 4`
+    ///   bytes).
+    /// * `width` — Frame width in pixels; must equal the handle's width.
+    /// * `height` — Frame height in pixels; must equal the handle's height.
     ///
     /// # Returns
     ///
-    /// An `NFTTrackingResult` with the tracking status and refined pose.
-    pub fn track(&mut self, frame: &[u8], _width: i32, _height: i32) -> Result<JsValue, JsValue> {
+    /// An `NFTTrackingResult` with the tracking status, refined pose and
+    /// outcome `code`.
+    ///
+    /// # Errors
+    ///
+    /// The marker is not loaded, `width`/`height` differ from the size the
+    /// handle was created with, or `frame` is not `width * height * 4` bytes.
+    pub fn track(&mut self, frame: &[u8], width: i32, height: i32) -> Result<JsValue, JsValue> {
         if !self.loaded {
             return Err(JsValue::from_str("NFT marker not loaded"));
+        }
+
+        let (xsize, ysize) = (self.ar2_handle.xsize, self.ar2_handle.ysize);
+        if width != xsize || height != ysize {
+            return Err(JsValue::from_str(&format!(
+                "Frame is {}x{}, but the handle was created for {}x{}",
+                width, height, xsize, ysize
+            )));
+        }
+        let expected_len = usize::try_from(width)
+            .ok()
+            .zip(usize::try_from(height).ok())
+            .and_then(|(w, h)| w.checked_mul(h))
+            .and_then(|n| n.checked_mul(4));
+        if expected_len != Some(frame.len()) {
+            return Err(JsValue::from_str(&format!(
+                "RGBA frame has {} bytes, expected {}x{}x4",
+                frame.len(),
+                width,
+                height
+            )));
         }
 
         if self.surface_set.cont_num <= 0 {
@@ -683,6 +728,7 @@ impl WasmNFTHandle {
                 matrix: vec![0.0; 12],
                 error: -1.0,
                 cont_num: 0,
+                code: -2,
             })
             .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)));
         }
@@ -714,16 +760,24 @@ impl WasmNFTHandle {
                     matrix: flat,
                     error: err,
                     cont_num: self.surface_set.cont_num,
+                    code: 0,
                 })
                 .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))?)
             }
-            Err(_code) => Ok(serde_wasm_bindgen::to_value(&NFTTrackingResult {
-                found: false,
-                matrix: vec![0.0; 12],
-                error: err,
-                cont_num: self.surface_set.cont_num,
-            })
-            .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))?),
+            Err(code) => {
+                // ar2_tracking already resets cont_num on -3/-4; do it for
+                // every failure so the next call deterministically reports
+                // -2 until a new initial pose is set.
+                self.surface_set.cont_num = 0;
+                Ok(serde_wasm_bindgen::to_value(&NFTTrackingResult {
+                    found: false,
+                    matrix: vec![0.0; 12],
+                    error: err,
+                    cont_num: 0,
+                    code,
+                })
+                .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))?)
+            }
         }
     }
 

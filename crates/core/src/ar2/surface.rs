@@ -206,9 +206,9 @@ fn build_surface_set(
 
 /// Convert an `AR2ImageSetT` (I/O type) to `AR2ImageSet` (tracking type).
 ///
-/// The tracking module expects `AR2Image` with `img_bw_blur` containing
-/// multiple blur levels. We populate blur level 0 with the raw pixels
-/// and leave higher levels as `None`.
+/// Blur level 0 holds the raw (unblurred) pixels; higher levels are left
+/// `None`. Tracking reads only level 0, matching the C build with
+/// `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0` (see `ar2_get_image_value`, #251).
 fn convert_image_set(io_set: &AR2ImageSetT) -> AR2ImageSet {
     let mut scales = Vec::with_capacity(io_set.scale.len());
 

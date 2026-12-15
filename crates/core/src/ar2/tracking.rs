@@ -59,8 +59,14 @@ pub const AR2_TRACKING_SURFACE_MAX: usize = 10;
 pub const AR2_THREAD_MAX: usize = 8; // Adjust as needed for Rust safety/concurrency
 /// Maximum number of pre-blurred image levels retained.
 pub const AR2_BLUR_IMAGE_MAX: usize = 5;
-/// Template coordinate scale factor.
-pub const AR2_TEMP_SCALE: i32 = 1;
+/// Template sampling stride in screen pixels (C `AR2_TEMP_SCALE`).
+pub const AR2_TEMP_SCALE: i32 = 2;
+/// Minimum per-pixel standard deviation a template must have to be tracked
+/// (C `AR2_DEFAULT_TRACKING_SD_THRESH`).
+pub const AR2_DEFAULT_TRACKING_SD_THRESH: f32 = 5.0;
+/// [`ar2_tracking`] error: the frame buffer holds fewer than
+/// `xsize * ysize` bytes (Rust-only; C trusts the caller's buffer).
+pub const AR2_TRACKING_ERR_FRAME_TOO_SMALL: i32 = -6;
 /// Sentinel value marking an out-of-bounds / invalid template pixel.
 pub const AR2_TEMPLATE_NULL_PIXEL: u16 = 0xFFFF;
 
@@ -97,7 +103,9 @@ impl Default for AR2TemplateCandidate {
 /// One resolution level of an NFT image pyramid, with pre-blurred variants.
 #[derive(Debug, Default, Clone)]
 pub struct AR2Image {
-    /// Pre-blurred grayscale copies of the image (one per blur level).
+    /// Grayscale copies of the image, one per blur level. Level 0 is the
+    /// unblurred image and is the only level tracking reads (C build with
+    /// `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0`); higher levels may be `None`.
     pub img_bw_blur: Vec<Option<Vec<u8>>>,
     /// Image width in pixels.
     pub xsize: i32,
@@ -193,7 +201,10 @@ pub struct AR2Handle {
 
     /// Blur method selector.
     pub blur_method: i32,
-    /// Number of blur levels to apply.
+    /// Blur level for adaptive templates. **Unused in this build:** like C
+    /// compiled with `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0`, templates are
+    /// always sampled from the unblurred image (#251). Kept for API
+    /// compatibility.
     pub blur_level: i32,
     /// Half-size of the search window (pixels).
     pub search_size: i32,
@@ -408,14 +419,20 @@ pub fn ar2_marker_coord_2_image_coord(
     (iix, iiy)
 }
 
-/// Bilinearly sample a grayscale image at a sub-pixel location.
+/// Sample the grayscale marker image at the screen location `(sx, sy)`.
+///
+/// C equivalent: `ar2GetImageValue` as built with
+/// `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0`. That build reads the unblurred
+/// `imgBW` and has no blur levels, so `_blur_level` is accepted only to keep
+/// the public signature and is ignored. The unblurred image is level 0 of
+/// `img_bw_blur`, the only level `convert_image_set` fills (#251).
 pub fn ar2_get_image_value(
     cparam_lt: Option<&ARParamLT>,
     trans: &[[f32; 4]; 3],
     image: &AR2Image,
     sx: f32,
     sy: f32,
-    blur_level: i32,
+    _blur_level: i32,
 ) -> Result<u8, &'static str> {
     let (mx, my) = ar2_screen_coord_2_marker_coord(cparam_lt, trans, sx, sy)?;
     let (iix, iiy) = ar2_marker_coord_2_image_coord(image.xsize, image.ysize, image.dpi, mx, my);
@@ -427,14 +444,21 @@ pub fn ar2_get_image_value(
         return Err("Coord out of image bounds");
     }
 
-    if let Some(blur_vec) = &image.img_bw_blur[blur_level as usize] {
-        Ok(blur_vec[(iy * image.xsize + ix) as usize])
-    } else {
-        Err("Blur level not available")
+    match image.img_bw_blur.first() {
+        Some(Some(img_bw)) => Ok(img_bw[(iy * image.xsize + ix) as usize]),
+        _ => {
+            // Trace level: loop callers (`ar2_set_template_sub`) check for
+            // level 0 once up front and log the misconfiguration there.
+            arlog_d!("ar2_get_image_value: image has no unblurred (level 0) data");
+            Err("Unblurred image not available")
+        }
     }
 }
 
-/// Build a zero-mean template patch around a feature for correlation matching.
+/// Build a template patch around a feature for correlation matching.
+///
+/// C equivalent: `ar2SetTemplateSub`. `blur_level` is unused in this build
+/// (adaptive templates off, see [`ar2_get_image_value`]).
 pub fn ar2_set_template_sub(
     cparam_lt: Option<&ARParamLT>,
     trans: &[[f32; 4]; 3],
@@ -451,13 +475,22 @@ pub fn ar2_set_template_sub(
     let ix = (sx + 0.5) as i32;
     let iy = (sy + 0.5) as i32;
 
-    let mut sum = 0;
-    let mut sum2 = 0;
+    let mut sum: i64 = 0;
+    let mut sum2: i64 = 0;
     let mut k = 0;
 
     templ.img1.clear();
 
     let image = &image_set.scale[feature_points.scale as usize];
+    // Check once, before sampling: the per-pixel sampler would otherwise fail
+    // (and log) for every one of the template's pixels.
+    if !matches!(image.img_bw_blur.first(), Some(Some(_))) {
+        arlog_e!(
+            "ar2_set_template_sub: image scale {} has no unblurred (level 0) data",
+            feature_points.scale
+        );
+        return Err("Unblurred image not available");
+    }
 
     for j in -templ.yts1..=templ.yts2 {
         let iy2 = iy + j * AR2_TEMP_SCALE;
@@ -478,8 +511,8 @@ pub fn ar2_set_template_sub(
             match res {
                 Ok(pixel) => {
                     templ.img1.push(pixel as u16);
-                    sum += pixel as i32;
-                    sum2 += (pixel as i32) * (pixel as i32);
+                    sum += pixel as i64;
+                    sum2 += (pixel as i64) * (pixel as i64);
                     k += 1;
                 }
                 Err(_) => {
@@ -493,9 +526,13 @@ pub fn ar2_set_template_sub(
         return Err("No valid pixels in template");
     }
 
-    let vlen = (sum2 - sum * sum / (k as i32)) as f32;
+    // C: template.c `ar2SetTemplateSub`, `vlen = sum2 - sum*sum/k`, in i64
+    // (#255): `sum * sum` overflows i32 for 11/11 and 16/16 templates
+    // (a 33x33 patch sums to ~2.8e5) but not for jsartoolkitNFT's 6/6,
+    // where this is bit-identical to C. `sum` itself always fits in i32.
+    let vlen = (sum2 - sum * sum / k as i64) as f32;
     templ.vlen = vlen.sqrt() as i32;
-    templ.sum = sum;
+    templ.sum = sum as i32;
     templ.valid_num = k;
 
     Ok(())
@@ -1105,6 +1142,9 @@ pub struct AR2Tracking2DResult {
 // a pre-1.0 API pass (#83, docs/design/issue-83-too-many-args-audit.md).
 #[allow(clippy::too_many_arguments)]
 /// Match one feature template within its search window — the core 2D tracking step.
+///
+/// `blur_level` is unused in this build (adaptive templates off, see
+/// [`ar2_get_image_value`]).
 pub fn ar2_tracking_2d_sub(
     cparam_lt: Option<&ARParamLT>,
     pix_format: ARPixelFormat,
@@ -1139,8 +1179,13 @@ pub fn ar2_tracking_2d_sub(
         templ,
     )?;
 
-    if ((templ.vlen * templ.vlen) as f32) < ((templ.xsize * templ.ysize) as f32 * 2.0 * 2.0) {
-        // AR2_DEFAULT_TRACKING_SD_THRESH placeholder
+    // `xsize * ysize` equals C's `(xts1 + xts2 + 1) * (yts1 + yts2 + 1)`.
+    if ((templ.vlen * templ.vlen) as f32)
+        < ((templ.xsize * templ.ysize) as f32
+            * AR2_DEFAULT_TRACKING_SD_THRESH
+            * AR2_DEFAULT_TRACKING_SD_THRESH)
+    {
+        arlog_d!("ar2_tracking_2d_sub: template rejected, low variance");
         return Err("Low variance template");
     }
 
@@ -1215,6 +1260,23 @@ pub fn ar2_tracking_2d_sub(
 }
 
 /// Run one frame of AR2 template tracking, refining the pose from previous frames.
+///
+/// C equivalent: `ar2Tracking`. `data_ptr` must hold at least
+/// `xsize * ysize` luma bytes.
+///
+/// # Errors
+///
+/// - [`AR2_TRACKING_ERR_FRAME_TOO_SMALL`] (`-6`): `data_ptr` is shorter than
+///   `xsize * ysize`; nothing else is touched.
+/// - `-2`: no active pose (`cont_num <= 0`); call
+///   [`AR2SurfaceSet::set_init_trans`] first. Nothing else is touched.
+/// - `-1`: missing camera/ICP handle, or feature extraction failed.
+/// - `-3`: fewer than 3 templates matched; no pose fit was attempted.
+/// - `-4`: the pose fit ran, but its error stayed above `tracking_thresh`.
+/// - `-5`: homography tracking mode (not implemented).
+///
+/// `-3` and `-4` reset `cont_num` to 0, so a new initial pose (e.g. from KPM)
+/// is needed before the next call.
 pub fn ar2_tracking(
     handle: &mut AR2Handle,
     surface_set: &mut AR2SurfaceSet,
@@ -1222,6 +1284,23 @@ pub fn ar2_tracking(
     trans: &mut [[f32; 4]; 3],
     err: &mut f32,
 ) -> Result<(), i32> {
+    let needed = usize::try_from(handle.xsize)
+        .ok()
+        .zip(usize::try_from(handle.ysize).ok())
+        .and_then(|(w, h)| w.checked_mul(h));
+    match needed {
+        Some(n) if data_ptr.len() >= n => {}
+        _ => {
+            arlog_e!(
+                "ar2_tracking() error: frame has {} bytes, need {}x{}",
+                data_ptr.len(),
+                handle.xsize,
+                handle.ysize
+            );
+            return Err(AR2_TRACKING_ERR_FRAME_TOO_SMALL);
+        }
+    }
+
     if surface_set.cont_num <= 0 {
         arlog_d!("ar2_tracking() error: set_init_trans() must be called first.");
         return Err(-2);
@@ -1277,10 +1356,13 @@ pub fn ar2_tracking(
     let mut candidate_ptr_idx = 0; // 0 for candidate, 1 for candidate2
     let mut i = 0;
     let mut num = 0;
+    // Screen positions of the templates selected so far. `ar2_select_template`
+    // reads `pos[0..num]` to spread the next pick (num <= 3 only), so it must
+    // persist across iterations. C: `ar2Handle->pos` in tracking.c (#251).
+    let mut pos = [[0.0f32; 2]; 4];
 
     // Sequential tracking loop
     while i < handle.search_feature_num {
-        let mut pos = [[0.0f32; 2]; 4];
         let mut k = ar2_select_template(
             if candidate_ptr_idx == 0 {
                 &mut handle.candidate
@@ -1318,6 +1400,13 @@ pub fn ar2_tracking(
         } else {
             &handle.candidate2[k as usize]
         };
+
+        // C writes `pos[num2]` on select and `pos[num]` on a successful match.
+        // With a single tracking thread both refer to the same slot and value,
+        // so one write on select is equivalent. Slots >= 4 are never read.
+        if (num as usize) < pos.len() {
+            pos[num as usize] = [cand.sx, cand.sy];
+        }
 
         let cparam_lt = unsafe { handle.cparam_lt.as_ref() };
         let snum = cand.snum as usize;
@@ -1673,9 +1762,13 @@ pub fn ar2_get_best_matching_sub_fine(
     sy: i32,
     val: &mut i32,
 ) -> Result<(), &'static str> {
-    let mut sum1 = 0;
-    let mut sum2 = 0;
-    let mut sum3 = 0;
+    // i64 accumulators (#255): for jsartoolkitNFT-sized templates
+    // (6/6 → 13x13) no i32 intermediate overflows, so this is bit-identical
+    // to C there; for larger templates (11/11, 16/16) C's `int` products
+    // overflow and score garbage, which i64 avoids.
+    let mut sum1: i64 = 0;
+    let mut sum2: i64 = 0;
+    let mut sum3: i64 = 0;
 
     let mut p1_idx = 0;
 
@@ -1694,12 +1787,12 @@ pub fn ar2_get_best_matching_sub_fine(
                 for _i in ssx..=eex {
                     let pixel_val = img
                         [row_start as usize + (_i - ssx) as usize * AR2_TEMP_SCALE as usize]
-                        as i32;
+                        as i64;
                     let template_val = mtemp.img1[p1_idx];
                     if template_val != AR2_TEMPLATE_NULL_PIXEL {
                         sum1 += pixel_val;
                         sum2 += pixel_val * pixel_val;
-                        sum3 += pixel_val * template_val as i32;
+                        sum3 += pixel_val * template_val as i64;
                     }
                     p1_idx += 1;
                 }
@@ -1712,13 +1805,28 @@ pub fn ar2_get_best_matching_sub_fine(
         }
     }
 
-    sum3 -= sum1 * mtemp.sum / (mtemp.valid_num as i32);
-    let vlen = sum2 - sum1 * sum1 / (mtemp.valid_num as i32);
-    if vlen == 0 {
+    // C: matching.c `ar2GetBestMatchingSubFine`. Same evaluation order and
+    // integer truncation, in i64 (#255).
+    let n = mtemp.valid_num as i64;
+    if n == 0 {
         *val = 0;
-    } else {
-        *val = (sum3 * 100 / mtemp.vlen) * 100 / (vlen as f32).sqrt() as i32;
+        return Ok(());
     }
+    let sum3 = sum3 - sum1 * mtemp.sum as i64 / n;
+    let vlen = sum2 - sum1 * sum1 / n;
+    // Guard both divisors. C only checks `vlen == 0`; with i64 a negative
+    // `vlen` cannot occur (Cauchy-Schwarz), but a zero/negative template
+    // `vlen` or a sub-1 `sqrt` would divide by zero.
+    let cand_len = if vlen > 0 {
+        (vlen as f32).sqrt() as i64
+    } else {
+        0
+    };
+    *val = if cand_len <= 0 || mtemp.vlen <= 0 {
+        0
+    } else {
+        (sum3 * 100 / mtemp.vlen as i64 * 100 / cand_len) as i32
+    };
 
     Ok(())
 }
@@ -1772,4 +1880,384 @@ fn update_candidate(
     cx[insert_idx] = x;
     cy[insert_idx] = y;
     cval[insert_idx] = wval;
+}
+
+#[cfg(test)]
+mod tests {
+    //! Layer-2 unit tests for the pure AR2 tracking helpers (#251).
+    //!
+    //! Expected values are derived by hand from the projection formulas,
+    //! not captured from the current output.
+
+    use super::*;
+    use crate::types::ARParam;
+
+    /// Marker plane at z = 100 with identity rotation.
+    const TRANS_Z100: [[f32; 4]; 3] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 100.0],
+    ];
+
+    /// Pinhole camera f = 100, principal point (50, 40), 200x200 identity LT.
+    fn test_param_lt() -> ARParamLT {
+        ARParamLT::new_basic(ARParam {
+            xsize: 200,
+            ysize: 200,
+            mat: [
+                [100.0, 0.0, 50.0, 0.0],
+                [0.0, 100.0, 40.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            ..Default::default()
+        })
+    }
+
+    fn assert_close(a: f32, b: f32, eps: f32) {
+        assert!((a - b).abs() <= eps, "{a} != {b} (eps {eps})");
+    }
+
+    #[test]
+    fn get_vector_angle_returns_sin_and_cos() {
+        let (mut s, mut c) = (0.0, 0.0);
+        get_vector_angle([0.0, 0.0], [3.0, 4.0], &mut s, &mut c).unwrap();
+        assert_close(s, 0.8, 1e-6);
+        assert_close(c, 0.6, 1e-6);
+    }
+
+    #[test]
+    fn get_vector_angle_rejects_coincident_points() {
+        let (mut s, mut c) = (0.0, 0.0);
+        assert!(get_vector_angle([2.0, 2.0], [2.0, 2.0], &mut s, &mut c).is_err());
+    }
+
+    #[test]
+    fn get_triangle_area_is_unsigned() {
+        assert_close(
+            get_triangle_area([0.0, 0.0], [4.0, 0.0], [0.0, 3.0]),
+            6.0,
+            1e-6,
+        );
+        assert_close(
+            get_triangle_area([0.0, 0.0], [0.0, 3.0], [4.0, 0.0]),
+            6.0,
+            1e-6,
+        );
+    }
+
+    #[test]
+    fn get_triangle_area_of_collinear_points_is_zero() {
+        assert_close(
+            get_triangle_area([0.0, 0.0], [1.0, 1.0], [2.0, 2.0]),
+            0.0,
+            1e-6,
+        );
+    }
+
+    #[test]
+    fn get_region_area_of_unit_square_is_one() {
+        let pos = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_close(get_region_area(&pos, 1, 2, 3), 1.0, 1e-6);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord_without_lt_is_perspective_divide() {
+        let (sx, sy) = marker_coord_to_screen_coord(None, &TRANS_Z100, 50.0, 20.0).unwrap();
+        assert_close(sx, 0.5, 1e-6);
+        assert_close(sy, 0.2, 1e-6);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord_with_lt_applies_camera_matrix() {
+        let lt = test_param_lt();
+        let (sx, sy) = marker_coord_to_screen_coord(Some(&lt), &TRANS_Z100, 50.0, 20.0).unwrap();
+        assert_close(sx, 100.0, 1e-3);
+        assert_close(sy, 60.0, 1e-3);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord2_matches_coord1_with_identity_tables() {
+        let lt = test_param_lt();
+        for cparam in [None, Some(&lt)] {
+            let a = marker_coord_to_screen_coord(cparam, &TRANS_Z100, 50.0, 20.0).unwrap();
+            let b = marker_coord_to_screen_coord2(cparam, &TRANS_Z100, 50.0, 20.0).unwrap();
+            assert_close(a.0, b.0, 1e-6);
+            assert_close(a.1, b.1, 1e-6);
+        }
+    }
+
+    #[test]
+    fn screen_to_marker_inverts_projection_without_lt() {
+        let (mx, my) = ar2_screen_coord_2_marker_coord(None, &TRANS_Z100, 0.5, 0.2).unwrap();
+        assert_close(mx, 50.0, 1e-4);
+        assert_close(my, 20.0, 1e-4);
+    }
+
+    #[test]
+    fn screen_to_marker_inverts_projection_with_lt() {
+        let lt = test_param_lt();
+        let (mx, my) =
+            ar2_screen_coord_2_marker_coord(Some(&lt), &TRANS_Z100, 100.0, 60.0).unwrap();
+        assert_close(mx, 50.0, 1e-3);
+        assert_close(my, 20.0, 1e-3);
+    }
+
+    #[test]
+    fn screen_to_marker_rejects_degenerate_pose() {
+        let zero = [[0.0f32; 4]; 3];
+        assert!(ar2_screen_coord_2_marker_coord(None, &zero, 1.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn get_resolution2_without_param_measures_projected_step() {
+        // A 10 mm step at z = 100 projects to 0.1 in both axes → 0.1·2.54.
+        let dpi = get_resolution2(None, &TRANS_Z100, [0.0, 0.0]).unwrap();
+        assert_close(dpi[0], 0.254, 1e-5);
+        assert_close(dpi[1], 0.254, 1e-5);
+    }
+
+    #[test]
+    fn get_resolution_delegates_to_get_resolution2() {
+        let lt = test_param_lt();
+        let a = get_resolution(Some(&lt), &TRANS_Z100, [5.0, 7.0]).unwrap();
+        let b = get_resolution2(Some(&lt.param), &TRANS_Z100, [5.0, 7.0]).unwrap();
+        assert_eq!(a, b);
+        // f = 100 → a 10 mm step at z = 100 is 10 px → 25.4.
+        assert_close(a[0], 25.4, 1e-3);
+        assert_close(a[1], 25.4, 1e-3);
+    }
+
+    #[test]
+    fn ar2_tracking_requires_set_init_trans_first() {
+        let mut handle = AR2Handle::new(64, 48, ARPixelFormat::MONO);
+        let mut surface_set = AR2SurfaceSet::default();
+        let mut trans = [[0.0f32; 4]; 3];
+        let mut err = 123.0f32;
+        let frame = vec![0u8; 64 * 48];
+        let res = ar2_tracking(&mut handle, &mut surface_set, &frame, &mut trans, &mut err);
+        assert_eq!(res, Err(-2));
+        assert_eq!(err, 123.0, "err must be untouched on the early return");
+    }
+
+    // --- Qodo review of #256: NCC arithmetic, image-data check, frame size ---
+
+    /// Half-size 16 → a 33x33 template, the Rust default. Its pixel sums
+    /// overflow i32 when squared, which is the case the i64 math must handle.
+    const TS: i32 = 16;
+    const IMG: i32 = 80;
+    const CENTER: i32 = 40;
+
+    /// Bright two-level texture (128 / 228): sum ~1.9e5, so sum^2 ~3.8e10
+    /// is far above i32::MAX.
+    fn texture(i: i32, j: i32) -> u8 {
+        if (i * 7 + j * 3).rem_euclid(5) < 2 {
+            228
+        } else {
+            128
+        }
+    }
+
+    /// The template `ar2_set_template_sub` would build from `texture`.
+    fn textured_template() -> AR2Template {
+        let mut img1 = Vec::new();
+        let (mut sum, mut sum2) = (0i64, 0i64);
+        for j in -TS..=TS {
+            for i in -TS..=TS {
+                let v = texture(i, j) as i64;
+                img1.push(v as u16);
+                sum += v;
+                sum2 += v * v;
+            }
+        }
+        let n = img1.len() as i64;
+        AR2Template {
+            xts1: TS,
+            xts2: TS,
+            yts1: TS,
+            yts2: TS,
+            xsize: 2 * TS + 1,
+            ysize: 2 * TS + 1,
+            vlen: ((sum2 - sum * sum / n) as f32).sqrt() as i32,
+            sum: sum as i32,
+            valid_num: n as usize,
+            img1,
+        }
+    }
+
+    /// An IMG x IMG frame whose samples at the template stride reproduce
+    /// `texture` around (CENTER, CENTER); every other pixel is `fill`.
+    fn frame_with_texture(fill: u8, textured: bool) -> Vec<u8> {
+        let mut img = vec![fill; (IMG * IMG) as usize];
+        if textured {
+            for j in -TS..=TS {
+                for i in -TS..=TS {
+                    let x = CENTER + i * AR2_TEMP_SCALE;
+                    let y = CENTER + j * AR2_TEMP_SCALE;
+                    img[(y * IMG + x) as usize] = texture(i, j);
+                }
+            }
+        }
+        img
+    }
+
+    fn sub_fine_score(img: &[u8]) -> i32 {
+        let mut val = -1;
+        ar2_get_best_matching_sub_fine(
+            img,
+            IMG,
+            IMG,
+            ARPixelFormat::MONO,
+            &textured_template(),
+            CENTER,
+            CENTER,
+            &mut val,
+        )
+        .expect("MONO matching must succeed");
+        val
+    }
+
+    #[test]
+    fn ncc_of_constant_patch_is_zero_not_garbage() {
+        // A flat patch has zero variance: the score must be exactly 0, with no
+        // overflow-driven garbage and no divide-by-zero panic.
+        assert_eq!(sub_fine_score(&frame_with_texture(64, false)), 0);
+        assert_eq!(sub_fine_score(&frame_with_texture(255, false)), 0);
+    }
+
+    #[test]
+    fn ncc_of_identical_bright_texture_is_near_one() {
+        let val = sub_fine_score(&frame_with_texture(0, true));
+        // NCC is scaled by 10000. Integer truncation of the template vlen can
+        // push it marginally above 10000; it must never be wildly off.
+        assert!((9_900..=10_100).contains(&val), "NCC x 10000 = {val}");
+    }
+
+    #[test]
+    fn ncc_guards_degenerate_template_vlen() {
+        let mut templ = textured_template();
+        templ.vlen = 0;
+        let mut val = -1;
+        ar2_get_best_matching_sub_fine(
+            &frame_with_texture(0, true),
+            IMG,
+            IMG,
+            ARPixelFormat::MONO,
+            &templ,
+            CENTER,
+            CENTER,
+            &mut val,
+        )
+        .unwrap();
+        assert_eq!(val, 0);
+    }
+
+    /// One textured feature at marker (CENTER, CENTER) mm. With dpi 25.4 and
+    /// this pose, screen pixels coincide with marker-image pixels.
+    fn template_fixture(level0: bool) -> (AR2ImageSet, AR2FeaturePoints, [[f32; 4]; 3]) {
+        let image = AR2Image {
+            img_bw_blur: vec![level0.then(|| frame_with_texture(0, true)), None],
+            xsize: IMG,
+            ysize: IMG,
+            dpi: 25.4,
+        };
+        let features = AR2FeaturePoints {
+            coord: vec![AR2FeatureCoord {
+                mx: CENTER as f32,
+                my: (IMG - CENTER) as f32,
+                ..Default::default()
+            }],
+            scale: 0,
+            maxdpi: 100.0,
+            mindpi: 0.0,
+        };
+        let trans = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, IMG as f32],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        (AR2ImageSet { scale: vec![image] }, features, trans)
+    }
+
+    fn empty_template() -> AR2Template {
+        AR2Template {
+            xts1: TS,
+            xts2: TS,
+            yts1: TS,
+            yts2: TS,
+            xsize: 2 * TS + 1,
+            ysize: 2 * TS + 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn set_template_sub_without_level0_fails_before_sampling() {
+        let (image_set, features, trans) = template_fixture(false);
+        let mut templ = empty_template();
+        let res = ar2_set_template_sub(None, &trans, &image_set, &features, 0, 1, &mut templ);
+        assert_eq!(res, Err("Unblurred image not available"));
+        assert!(templ.img1.is_empty(), "no per-pixel sampling may run");
+    }
+
+    #[test]
+    fn set_template_sub_samples_every_pixel_with_exact_vlen() {
+        let (image_set, features, trans) = template_fixture(true);
+        let mut templ = empty_template();
+        ar2_set_template_sub(None, &trans, &image_set, &features, 0, 1, &mut templ).unwrap();
+
+        let expected = textured_template();
+        assert_eq!(templ.img1, expected.img1);
+        assert_eq!(templ.valid_num, 33 * 33);
+        assert_eq!(templ.sum, expected.sum);
+        // vlen computed in i64: sum^2 overflows i32 for this texture.
+        assert_eq!(templ.vlen, expected.vlen);
+        assert!(templ.vlen > 0);
+    }
+
+    #[test]
+    fn ar2_tracking_rejects_short_frame_instead_of_panicking() {
+        let mut handle = AR2Handle::new(64, 48, ARPixelFormat::MONO);
+        let mut surface_set = AR2SurfaceSet::default();
+        surface_set.set_init_trans(&TRANS_Z100);
+        let mut trans = TRANS_Z100;
+        let mut err = 0.0f32;
+        let short = vec![0u8; 64 * 48 - 1];
+        let res = ar2_tracking(&mut handle, &mut surface_set, &short, &mut trans, &mut err);
+        assert_eq!(res, Err(AR2_TRACKING_ERR_FRAME_TOO_SMALL));
+    }
+
+    #[test]
+    fn extract_visible_features_reports_candidate_overflow() {
+        let lt = test_param_lt();
+        let features = AR2FeaturePoints {
+            coord: vec![AR2FeatureCoord::default(); AR2_TRACKING_CANDIDATE_MAX + 1],
+            scale: 0,
+            maxdpi: 1.0e9,
+            mindpi: 0.0,
+        };
+        let surface_set = AR2SurfaceSet {
+            surface: vec![crate::ar2::surface::AR2Surface {
+                feature_set: Some(AR2FeatureSet {
+                    list: vec![features],
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Camera looking at the marker front-on: the backface dot product is -1.
+        let wtrans1 = [[
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 100.0],
+        ]];
+        let mut candidate = vec![AR2TemplateCandidate::default(); AR2_TRACKING_CANDIDATE_MAX + 1];
+        let mut candidate2 = candidate.clone();
+
+        let res =
+            extract_visible_features(&lt, &wtrans1, &surface_set, &mut candidate, &mut candidate2);
+
+        assert_eq!(res, Err("Feature candidates overflow"));
+        assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX].flag, -1);
+        assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX - 1].flag, 0);
+    }
 }
