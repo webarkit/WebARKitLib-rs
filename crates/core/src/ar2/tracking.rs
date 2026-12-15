@@ -1773,3 +1773,189 @@ fn update_candidate(
     cy[insert_idx] = y;
     cval[insert_idx] = wval;
 }
+
+#[cfg(test)]
+mod tests {
+    //! Layer-2 unit tests for the pure AR2 tracking helpers (#251).
+    //!
+    //! Expected values are derived by hand from the projection formulas,
+    //! not captured from the current output.
+
+    use super::*;
+    use crate::types::ARParam;
+
+    /// Marker plane at z = 100 with identity rotation.
+    const TRANS_Z100: [[f32; 4]; 3] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 100.0],
+    ];
+
+    /// Pinhole camera f = 100, principal point (50, 40), 200x200 identity LT.
+    fn test_param_lt() -> ARParamLT {
+        ARParamLT::new_basic(ARParam {
+            xsize: 200,
+            ysize: 200,
+            mat: [
+                [100.0, 0.0, 50.0, 0.0],
+                [0.0, 100.0, 40.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            ..Default::default()
+        })
+    }
+
+    fn assert_close(a: f32, b: f32, eps: f32) {
+        assert!((a - b).abs() <= eps, "{a} != {b} (eps {eps})");
+    }
+
+    #[test]
+    fn get_vector_angle_returns_sin_and_cos() {
+        let (mut s, mut c) = (0.0, 0.0);
+        get_vector_angle([0.0, 0.0], [3.0, 4.0], &mut s, &mut c).unwrap();
+        assert_close(s, 0.8, 1e-6);
+        assert_close(c, 0.6, 1e-6);
+    }
+
+    #[test]
+    fn get_vector_angle_rejects_coincident_points() {
+        let (mut s, mut c) = (0.0, 0.0);
+        assert!(get_vector_angle([2.0, 2.0], [2.0, 2.0], &mut s, &mut c).is_err());
+    }
+
+    #[test]
+    fn get_triangle_area_is_unsigned() {
+        assert_close(get_triangle_area([0.0, 0.0], [4.0, 0.0], [0.0, 3.0]), 6.0, 1e-6);
+        assert_close(get_triangle_area([0.0, 0.0], [0.0, 3.0], [4.0, 0.0]), 6.0, 1e-6);
+    }
+
+    #[test]
+    fn get_triangle_area_of_collinear_points_is_zero() {
+        assert_close(get_triangle_area([0.0, 0.0], [1.0, 1.0], [2.0, 2.0]), 0.0, 1e-6);
+    }
+
+    #[test]
+    fn get_region_area_of_unit_square_is_one() {
+        let pos = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_close(get_region_area(&pos, 1, 2, 3), 1.0, 1e-6);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord_without_lt_is_perspective_divide() {
+        let (sx, sy) = marker_coord_to_screen_coord(None, &TRANS_Z100, 50.0, 20.0).unwrap();
+        assert_close(sx, 0.5, 1e-6);
+        assert_close(sy, 0.2, 1e-6);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord_with_lt_applies_camera_matrix() {
+        let lt = test_param_lt();
+        let (sx, sy) = marker_coord_to_screen_coord(Some(&lt), &TRANS_Z100, 50.0, 20.0).unwrap();
+        assert_close(sx, 100.0, 1e-3);
+        assert_close(sy, 60.0, 1e-3);
+    }
+
+    #[test]
+    fn marker_coord_to_screen_coord2_matches_coord1_with_identity_tables() {
+        let lt = test_param_lt();
+        for cparam in [None, Some(&lt)] {
+            let a = marker_coord_to_screen_coord(cparam, &TRANS_Z100, 50.0, 20.0).unwrap();
+            let b = marker_coord_to_screen_coord2(cparam, &TRANS_Z100, 50.0, 20.0).unwrap();
+            assert_close(a.0, b.0, 1e-6);
+            assert_close(a.1, b.1, 1e-6);
+        }
+    }
+
+    #[test]
+    fn screen_to_marker_inverts_projection_without_lt() {
+        let (mx, my) = ar2_screen_coord_2_marker_coord(None, &TRANS_Z100, 0.5, 0.2).unwrap();
+        assert_close(mx, 50.0, 1e-4);
+        assert_close(my, 20.0, 1e-4);
+    }
+
+    #[test]
+    fn screen_to_marker_inverts_projection_with_lt() {
+        let lt = test_param_lt();
+        let (mx, my) =
+            ar2_screen_coord_2_marker_coord(Some(&lt), &TRANS_Z100, 100.0, 60.0).unwrap();
+        assert_close(mx, 50.0, 1e-3);
+        assert_close(my, 20.0, 1e-3);
+    }
+
+    #[test]
+    fn screen_to_marker_rejects_degenerate_pose() {
+        let zero = [[0.0f32; 4]; 3];
+        assert!(ar2_screen_coord_2_marker_coord(None, &zero, 1.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn get_resolution2_without_param_measures_projected_step() {
+        // A 10 mm step at z = 100 projects to 0.1 in both axes → 0.1·2.54.
+        let dpi = get_resolution2(None, &TRANS_Z100, [0.0, 0.0]).unwrap();
+        assert_close(dpi[0], 0.254, 1e-5);
+        assert_close(dpi[1], 0.254, 1e-5);
+    }
+
+    #[test]
+    fn get_resolution_delegates_to_get_resolution2() {
+        let lt = test_param_lt();
+        let a = get_resolution(Some(&lt), &TRANS_Z100, [5.0, 7.0]).unwrap();
+        let b = get_resolution2(Some(&lt.param), &TRANS_Z100, [5.0, 7.0]).unwrap();
+        assert_eq!(a, b);
+        // f = 100 → a 10 mm step at z = 100 is 10 px → 25.4.
+        assert_close(a[0], 25.4, 1e-3);
+        assert_close(a[1], 25.4, 1e-3);
+    }
+
+    #[test]
+    fn ar2_tracking_requires_set_init_trans_first() {
+        let mut handle = AR2Handle::new(64, 48, ARPixelFormat::MONO);
+        let mut surface_set = AR2SurfaceSet::default();
+        let mut trans = [[0.0f32; 4]; 3];
+        let mut err = 123.0f32;
+        let frame = vec![0u8; 64 * 48];
+        let res = ar2_tracking(&mut handle, &mut surface_set, &frame, &mut trans, &mut err);
+        assert_eq!(res, Err(-2));
+        assert_eq!(err, 123.0, "err must be untouched on the early return");
+    }
+
+    #[test]
+    fn extract_visible_features_reports_candidate_overflow() {
+        let lt = test_param_lt();
+        let features = AR2FeaturePoints {
+            coord: vec![AR2FeatureCoord::default(); AR2_TRACKING_CANDIDATE_MAX + 1],
+            scale: 0,
+            maxdpi: 1.0e9,
+            mindpi: 0.0,
+        };
+        let surface_set = AR2SurfaceSet {
+            surface: vec![crate::ar2::surface::AR2Surface {
+                feature_set: Some(AR2FeatureSet {
+                    list: vec![features],
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Camera looking at the marker front-on: the backface dot product is -1.
+        let wtrans1 = [[
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 100.0],
+        ]];
+        let mut candidate = vec![AR2TemplateCandidate::default(); AR2_TRACKING_CANDIDATE_MAX + 1];
+        let mut candidate2 = candidate.clone();
+
+        let res = extract_visible_features(
+            &lt,
+            &wtrans1,
+            &surface_set,
+            &mut candidate,
+            &mut candidate2,
+        );
+
+        assert_eq!(res, Err("Feature candidates overflow"));
+        assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX].flag, -1);
+        assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX - 1].flag, 0);
+    }
+}
