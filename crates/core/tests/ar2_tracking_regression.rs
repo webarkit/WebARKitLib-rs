@@ -63,14 +63,14 @@
 //!
 //! The match count is only a lower bound. Template selection past the
 //! fourth template is random (as in C), so the count varies per run:
-//! 9â€“10 measured over 12 runs.
+//! 9–10 measured over 12 runs.
 
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
 use webarkitlib_rs::ar2::{ar2_read_surface_set, ar2_tracking, AR2Handle};
-use webarkitlib_rs::icp::icp_create_handle;
+use webarkitlib_rs::icp::{icp_create_handle, icp_delete_handle};
 use webarkitlib_rs::kpm::ref_data_set::KPM_CHANGE_PAGE_NO_ALL_PAGES;
 use webarkitlib_rs::kpm::types::KpmRefDataSet;
 use webarkitlib_rs::kpm::{KpmHandle, RustFreakMatcher};
@@ -116,7 +116,7 @@ fn first_frame_reaches_icp_stage() {
     param.xsize = width;
     param.ysize = height;
 
-    // KPM detection â†’ initial pose.
+    // KPM detection → initial pose.
     let mut ref_data = KpmRefDataSet::load(&data_dir.join("pinball.fset3")).expect("pinball.fset3");
     ref_data.change_page_no(KPM_CHANGE_PAGE_NO_ALL_PAGES, 0);
     let backend = RustFreakMatcher::new(width, height).expect("RustFreakMatcher");
@@ -131,7 +131,7 @@ fn first_frame_reaches_icp_stage() {
     let (cam_pose, _page, _kpm_err) = kpm.get_pose().expect("KPM must detect pinball");
     let cam_pose = *cam_pose;
 
-    // AR2 tracking on the same frame â€” the FIRST call after set_init_trans.
+    // AR2 tracking on the same frame — the FIRST call after set_init_trans.
     let mut surface_set = ar2_read_surface_set(data_dir.join("pinball")).expect("surface set");
     surface_set.set_init_trans(&cam_pose);
 
@@ -144,14 +144,12 @@ fn first_frame_reaches_icp_stage() {
     let res = ar2_tracking(&mut ar2, &mut surface_set, &luma, &mut trans, &mut err);
     let matches = matched_templates(&surface_set.prev_feature);
 
-    // SAFETY: both pointers were created by Box::into_raw / icp_create_handle
-    // above, are not aliased, and are freed exactly once here.
-    unsafe {
-        drop(Box::from_raw(ar2.cparam_lt));
-        drop(Box::from_raw(ar2.icp_handle));
-    }
+    // AR2Handle has no Drop: release what we handed it.
+    icp_delete_handle(&mut ar2.icp_handle).expect("icp_delete_handle");
+    // SAFETY: `cparam_lt` came from Box::into_raw above, is not aliased,
+    // and is freed exactly once here.
+    unsafe { drop(Box::from_raw(ar2.cparam_lt)) };
     ar2.cparam_lt = std::ptr::null_mut();
-    ar2.icp_handle = std::ptr::null_mut();
 
     assert_ne!(
         res,

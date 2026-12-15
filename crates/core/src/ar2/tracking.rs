@@ -100,7 +100,9 @@ impl Default for AR2TemplateCandidate {
 /// One resolution level of an NFT image pyramid, with pre-blurred variants.
 #[derive(Debug, Default, Clone)]
 pub struct AR2Image {
-    /// Pre-blurred grayscale copies of the image (one per blur level).
+    /// Grayscale copies of the image, one per blur level. Level 0 is the
+    /// unblurred image and is the only level tracking reads (C build with
+    /// `AR2_CAPABLE_ADAPTIVE_TEMPLATE == 0`); higher levels may be `None`.
     pub img_bw_blur: Vec<Option<Vec<u8>>>,
     /// Image width in pixels.
     pub xsize: i32,
