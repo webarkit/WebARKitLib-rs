@@ -1039,10 +1039,13 @@ pub fn ar2_select_template(
 /// `flag == 0`, in list order, stopping at the `flag == -1` terminator.
 ///
 /// Returns -1 without flagging anything when there is no `k`-th available
-/// candidate. That happens when `k == j` (see
-/// [`random_pick_index`](crate::ar2::select_rng::random_pick_index)); the
-/// caller `ar2_tracking` then retries `candidate2` and otherwise stops
-/// selecting templates for that frame, as in C.
+/// candidate, as C does. With the double index formula of
+/// [`random_pick_index`](crate::ar2::select_rng::random_pick_index),
+/// `k <= j - 1` always, so this branch is unreachable from
+/// `ar2_select_template`; it is kept as a defensive path (the old float
+/// formula could give `k == j`). If it were hit, `ar2_tracking` would
+/// retry `candidate2` and otherwise stop selecting templates for that
+/// frame, as in C.
 ///
 /// C equivalent: the final loop of `ar2SelectTemplate`.
 fn select_kth_available(candidate: &mut [AR2TemplateCandidate], k: i32) -> i32 {
@@ -2376,12 +2379,12 @@ mod tests {
         assert_eq!(candidate[3].flag, 0);
     }
 
-    /// k == j (rand() near RAND_MAX, see `random_pick_index`): there is
-    /// no k-th available candidate, so nothing is flagged and -1 is
-    /// returned. `ar2_tracking` then retries `candidate2` and otherwise
-    /// stops selecting templates for that frame, as in C.
+    /// Defensive path: with no k-th available candidate nothing is
+    /// flagged and -1 is returned, as in C. `random_pick_index` (double
+    /// formula) never yields k == j, so `ar2_select_template` cannot reach
+    /// this; only the old float formula could.
     #[test]
-    fn select_kth_available_k_equals_j_returns_minus_one() {
+    fn select_kth_available_without_kth_returns_minus_one() {
         let mut candidate = cands(&[0, 1, 0, 0, 0, 0]);
         let before = candidate.clone();
         assert_eq!(select_kth_available(&mut candidate, 5), -1);

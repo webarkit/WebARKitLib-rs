@@ -45,7 +45,8 @@
 //!   and therefore jsartoolkitNFT, links against.
 //! - [`AR2SelectRng`] adds C's function-static counter: the generator is
 //!   reseeded on the first random pick and again every 128 picks.
-//! - [`random_pick_index`] is C's f32 index formula.
+//! - [`random_pick_index`] is C's index formula, in double precision as
+//!   in upstream WebARKitLib (see its docs for the older float variant).
 //!
 //! # Divergences from C (deliberate)
 //!
@@ -196,20 +197,24 @@ impl AR2SelectRng {
 /// Index `k` of the available candidate to pick, out of `j` available,
 /// given one `rand()` value `r`.
 ///
-/// C equivalent: `k = (int)((float)j * rand() / (RAND_MAX + 1.0F));`,
-/// evaluated in f32: both factors are converted to f32, multiplied and
-/// divided in f32, then truncated.
+/// C equivalent (WebARKitLib b4ed3d9 and later, the version jsartoolkitNFT
+/// builds):
+/// `k = (int)((double)j * rand() / ((double)RAND_MAX + 1.0));`
 ///
-/// Because `r` is rounded to f32 first, values of `r` close to
-/// [`RAND_MAX`] can give `k == j`: one past the last available candidate.
-/// C then finds no `k`-th candidate and `ar2SelectTemplate` returns -1;
-/// `ar2_tracking` retries with `candidate2` and, if that fails too, stops
-/// selecting templates for that frame. The Rust port keeps that behaviour.
+/// `j * r` is exact in f64 (both are below 2^31, so the product is below
+/// 2^53) and the divisor is exactly 2^31, so `k = floor(j * r / 2^31)`,
+/// which is at most `j - 1` for every `r` in `0..=RAND_MAX`. A `k`-th
+/// available candidate therefore always exists.
+///
+/// The older float formula, `(float)j * rand() / (RAND_MAX + 1.0F)`
+/// (still in this repo's WebARKitLib submodule pin 2c9f630), rounded `r`
+/// to f32 first and could give `k == j` for `r` near `RAND_MAX`. Upstream
+/// moved to double by b4ed3d9; this port follows upstream.
 #[must_use]
 pub fn random_pick_index(j: i32, r: i32) -> i32 {
-    // RAND_MAX + 1.0F == 2^31, exact in f32.
-    let divisor = RAND_MAX as f32 + 1.0;
-    (j as f32 * r as f32 / divisor) as i32
+    // (double)RAND_MAX + 1.0 == 2^31, exact in f64.
+    let divisor = f64::from(RAND_MAX) + 1.0;
+    (f64::from(j) * f64::from(r) / divisor) as i32
 }
 
 #[cfg(test)]
@@ -218,7 +223,7 @@ mod tests {
 
     // Reference values cross-checked against a real Emscripten 4.0.19
     // build (musl libc): a C program printing `rand()` after `srand(s)`
-    // and C's f32 index formula, run under Node.
+    // and C's double index formula, run under Node.
     #[test]
     fn musl_srand1_reference() {
         let mut r = MuslRand::new(1);
@@ -278,24 +283,23 @@ mod tests {
     }
 
     #[test]
-    fn random_pick_index_uses_f32_arithmetic() {
+    fn random_pick_index_uses_f64_arithmetic() {
         assert_eq!(random_pick_index(5, 0), 0);
         assert_eq!(random_pick_index(3, 1 << 30), 1);
-        // 5 * 429496729 = 2147483645 < 2^31 in exact arithmetic (k = 0),
-        // but the f32 product rounds to 2^31, so C picks k = 1.
-        assert_eq!(random_pick_index(5, 429_496_729), 1);
+        // 5 * 429496729 = 2147483645 < 2^31, so k = 0. The old float
+        // formula rounded the product up to 2^31 and gave k = 1.
+        assert_eq!(random_pick_index(5, 429_496_729), 0);
         assert_eq!(random_pick_index(5, 2_147_483_583), 4);
+        assert_eq!(random_pick_index(5, 2_147_483_584), 4);
     }
 
-    /// `rand()` values near RAND_MAX round up in f32 and give k == j:
-    /// no k-th candidate exists, so `ar2_select_template` returns -1 and
-    /// `ar2_tracking` stops selecting templates for that frame (after the
-    /// `candidate2` retry), as in C.
+    /// With the double formula `k` never reaches `j`: even `rand() ==
+    /// RAND_MAX` picks the last available candidate.
     #[test]
-    fn random_pick_index_k_equals_j_edge() {
-        assert_eq!(random_pick_index(5, 2_147_483_584), 5);
-        assert_eq!(random_pick_index(5, RAND_MAX), 5);
-        assert_eq!(random_pick_index(1, RAND_MAX), 1);
+    fn random_pick_index_never_reaches_j() {
+        for j in [1, 5, 16] {
+            assert_eq!(random_pick_index(j, RAND_MAX), j - 1, "j = {j}");
+        }
     }
 
     #[test]
