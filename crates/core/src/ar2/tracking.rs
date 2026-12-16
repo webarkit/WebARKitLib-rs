@@ -2065,7 +2065,10 @@ mod tests {
         let lt = test_param_lt();
         let a = get_resolution(Some(&lt), &TRANS_Z100, [5.0, 7.0]).unwrap();
         let b = get_resolution2(Some(&lt.param), &TRANS_Z100, [5.0, 7.0]).unwrap();
-        assert_eq!(a, b);
+        // Same computation, but not bit-equal under Miri, which deliberately
+        // perturbs float results; compare with a tolerance.
+        assert_close(a[0], b[0], 1e-4);
+        assert_close(a[1], b[1], 1e-4);
         // f = 100 → a 10 mm step at z = 100 is 10 px → 25.4.
         assert_close(a[0], 25.4, 1e-3);
         assert_close(a[1], 25.4, 1e-3);
