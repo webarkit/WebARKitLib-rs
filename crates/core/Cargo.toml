@@ -45,7 +45,6 @@ byteorder = "1.5.0"
 jpeg-decoder = "0.3"
 log = "0.4.0"
 purecv = "0.4.0"
-rand = "0.9"
 rayon = "1.12"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -81,6 +80,8 @@ log-helpers = ["dep:env_logger", "dep:console_log"]
 
 [dev-dependencies]
 chrono = "0.4"
+# Test-only: AR2 template selection uses its own musl LCG (#257).
+rand = "0.9"
 env_logger = "0.11"
 criterion = "0.8"
 clap = { version = "4.5", features = ["derive"] }
