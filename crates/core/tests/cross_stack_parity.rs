@@ -56,6 +56,12 @@
 //! arithmetic in jsartoolkitNFT's C++. See
 //! `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
 //!
+//! The JS AR2 pose and `error` are **one sample of a stochastic
+//! process**: C's `ar2SelectTemplate` picks templates past the fourth
+//! with `rand()` seeded by `srand(time(NULL))`, and the bridge keeps the
+//! first success out of 10 `process()` calls. Rust's template selection
+//! has been deterministic since #257. Tolerances are unchanged.
+//!
 //! ## What this test detects
 //!
 //! - **Tier-1**: matched_id agreement between all three stacks

@@ -270,6 +270,8 @@ The gate compares two different kinds of pose. The Rust side (`WasmKpmHandle::de
 
 So the sidecar's `first_match` (`found = 1`, `error = 0.7387`) is the **AR2-tracked pose** after one tracking pass seeded by KPM, and its `error` is AR2's template-matching error. **This is the leading explanation of the residual gap** (a hypothesis, not yet measured): AR2 refines the KPM pose against the image templates, so even a bit-identical KPM stage would not reproduce the JS pose.
 
+**The JS AR2 pose and error are one sample of a stochastic process.** Past the fourth template, C's `ar2SelectTemplate` picks templates at random with `rand()`, seeded by `srand(time(NULL))` (and reseeded every 128 picks); jsartoolkitNFT inherits that through Emscripten. The bridge also keeps the **first success** out of `PROCESS_ITERATIONS` = 10 `process()` calls on the static frame (`tools/jsartoolkitnft-bridge/run.js`). Re-running the bridge can therefore give a different `first_match` pose and `error`. The Rust port has been deterministic since #257 (musl `rand()`, per-handle seed, default 1), but it cannot reproduce the JS sample unless the JS side is run with a known seed too. The tolerances below are unchanged.
+
 **Other contributors — not isolated.**
 
 - **Lens distortion.** Neither Rust gate undistorts: both build `ARParamLT::new_basic` (identity observed↔ideal LUT) and do not rescale `dist_factor`. jsartoolkitNFT builds a real distortion LUT (`arParamLTCreate`), which affects both its KPM keypoints and AR2's template projection (§5.4).

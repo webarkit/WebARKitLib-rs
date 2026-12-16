@@ -118,6 +118,14 @@ Emscripten-vs-native arithmetic in jsartoolkitNFT's C++. See
 [`docs/design/issue-215-wasm-video-nft.md`](../../docs/design/issue-215-wasm-video-nft.md)
 §5.3.1.
 
+**`first_match` is one sample of a stochastic process.** C's
+`ar2SelectTemplate` picks templates past the fourth at random, with
+`rand()` seeded by `srand(time(NULL))`, and `run.js` keeps the first
+success out of `PROCESS_ITERATIONS` (10) `process()` calls. Running the
+bridge again can therefore record a different AR2 pose and `error`. The
+Rust side has been deterministic since #257 (musl `rand()`, per-handle
+seed, default 1). The gate tolerances are unchanged.
+
 ## Current state (pre-#39 npm)
 
 The published `@webarkit/jsartoolkit-nft@1.9.0` dist was built against
