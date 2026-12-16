@@ -216,9 +216,9 @@ pub fn random_pick_index(j: i32, r: i32) -> i32 {
 mod tests {
     use super::*;
 
-    // Reference values come from the upstream musl formula (see
-    // `MuslRand`); no musl or Emscripten build was available to
-    // cross-check them.
+    // Reference values cross-checked against a real Emscripten 4.0.19
+    // build (musl libc): a C program printing `rand()` after `srand(s)`
+    // and C's f32 index formula, run under Node.
     #[test]
     fn musl_srand1_reference() {
         let mut r = MuslRand::new(1);
@@ -250,6 +250,22 @@ mod tests {
     fn musl_srand0_wraps_in_32_bits() {
         assert_eq!(MuslRand::new(0).state, 0xFFFF_FFFF);
         assert_eq!(MuslRand::new(1).state, 0);
+    }
+
+    #[test]
+    fn musl_srand42_reference() {
+        let mut r = MuslRand::new(42);
+        let got: Vec<i32> = (0..5).map(|_| r.rand()).collect();
+        assert_eq!(
+            got,
+            [
+                311_430_560,
+                131_117_839,
+                1_110_653_038,
+                92_942_940,
+                1_421_832_848
+            ]
+        );
     }
 
     #[test]

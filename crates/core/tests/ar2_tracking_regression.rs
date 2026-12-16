@@ -54,7 +54,7 @@
 //! a per-handle seed (default 1), so this run is deterministic: with
 //! `AR2Handle::new` defaults and seed 1 it matches **exactly 8** templates
 //! and ends with `Err(-4)`, ICP error **7.0830126** (identical in debug and
-//! release, with and without `--all-features`).
+//! release, with and without `--all-features`, on x86-64 Windows).
 //!
 //! The call still ends at the ICP error check (`Err(-4)`), against the
 //! default `tracking_thresh` of 2.0, because:

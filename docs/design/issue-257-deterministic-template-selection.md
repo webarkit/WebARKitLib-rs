@@ -70,8 +70,8 @@ same input. #252 and #253 need deterministic numbers to measure against.
 ## Testing
 
 - LCG reference values after `srand(1)` and `srand(0)` (from the upstream
-  musl formula, including its 32-bit `s-1`; no musl toolchain available
-  for cross-check).
+  musl formula, including its 32-bit `s-1`), cross-checked against an
+  Emscripten 4.0.19 build together with the f32 index formula.
 - Determinism for a fixed seed; different seeds can diverge.
 - k-th-available mapping in list order, skipping flagged candidates.
 - k == j edge case (j = 5, rand() = 2147483584) → -1, nothing flagged.
