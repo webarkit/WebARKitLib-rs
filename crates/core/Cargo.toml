@@ -40,7 +40,6 @@ include = [
 
 [dependencies]
 image = "0.25.0"
-imageproc = "0.26.0"
 byteorder = "1.5.0"
 jpeg-decoder = "0.3"
 log = "0.4.0"
@@ -82,6 +81,8 @@ log-helpers = ["dep:env_logger", "dep:console_log"]
 chrono = "0.4"
 # Test-only: AR2 template selection uses its own musl LCG (#257).
 rand = "0.9"
+# Examples only (generate_patt, simple, simple_nft_dual).
+imageproc = "0.26.0"
 env_logger = "0.11"
 criterion = "0.8"
 clap = { version = "4.5", features = ["derive"] }
