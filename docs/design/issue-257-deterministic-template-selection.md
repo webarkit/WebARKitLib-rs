@@ -11,7 +11,8 @@ same input. #252 and #253 need deterministic numbers to measure against.
 
 - Replace the OS RNG with musl's `rand()` LCG (the generator Emscripten,
   and so jsartoolkitNFT, uses), held per `AR2Handle`, default seed 1,
-  settable with `set_select_seed(u32)` (srand semantics: `state = s - 1`).
+  settable with `set_select_seed(u32)` (srand semantics: `state = s - 1`
+  computed in 32 bits as in musl, so `srand(0)` gives `0xFFFF_FFFF`).
 - Replicate C's selection exactly:
   `k = (int)((float)j * rand() / (RAND_MAX + 1.0F))` in f32, then the
   k-th still-unflagged candidate in list order. When no k-th candidate
@@ -51,8 +52,9 @@ same input. #252 and #253 need deterministic numbers to measure against.
 ## Shape
 
 - `crates/core/src/ar2/select_rng.rs` (new): `MuslRand` (`u64` state,
-  `srand`, `rand`), `RAND_MAX`, and `AR2SelectRng { seed, state,
-  counter }` with `next_pick_rand()` applying the reseed rule.
+  `srand`, `rand`), `RAND_MAX`, and `AR2SelectRng { seed, rng: MuslRand,
+  counter }` with `tick()` (applies the reseed rule, once per random-branch
+  entry) and `next_rand()`.
 - `AR2Handle` gains `select_rng: AR2SelectRng` (default seed 1) and
   `set_select_seed(u32)` (resets the counter, so the next pick reseeds).
 - `ar2_select_template` gains `rng: &mut AR2SelectRng` (public signature
@@ -68,7 +70,8 @@ same input. #252 and #253 need deterministic numbers to measure against.
 ## Testing
 
 - LCG reference values after `srand(1)` and `srand(0)` (from the upstream
-  musl formula; no musl toolchain available for cross-check).
+  musl formula, including its 32-bit `s-1`; no musl toolchain available
+  for cross-check).
 - Determinism for a fixed seed; different seeds can diverge.
 - k-th-available mapping in list order, skipping flagged candidates.
 - k == j edge case (j = 5, rand() = 2147483584) → -1, nothing flagged.

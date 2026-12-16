@@ -2362,15 +2362,15 @@ mod tests {
     #[test]
     fn select_random_picks_kth_available_in_list_order() {
         // Available: indices 1, 3, 4 (j = 3). Seed 0: first rand() is
-        // 1406600681, k = (int)(3.0f * 1406600681.0f / 2^31) = 1, so the
-        // second available candidate (index 3) is picked.
+        // 2049033599, k = (int)(3.0f * 2049033599.0f / 2^31) = 2, so the
+        // third available candidate (index 4) is picked.
         let mut rng = AR2SelectRng::new(0);
         let mut candidate = cands(&[1, 0, 1, 0, 0]);
         let mut prev = no_prev();
-        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 3);
-        assert_eq!(candidate[3].flag, 1);
+        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 4);
+        assert_eq!(candidate[4].flag, 1);
         assert_eq!(candidate[1].flag, 0);
-        assert_eq!(candidate[4].flag, 0);
+        assert_eq!(candidate[3].flag, 0);
     }
 
     /// k == j (rand() near RAND_MAX, see `random_pick_index`): there is
@@ -2394,7 +2394,7 @@ mod tests {
         assert_eq!(select_random(&mut empty, &mut prev, &mut rng), -1);
         // The next pick still sees the first rand() after srand(0).
         let mut candidate = cands(&[1, 0, 1, 0, 0]);
-        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 3);
+        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 4);
     }
 
     #[test]

@@ -103,7 +103,9 @@ impl MuslRand {
     ///
     /// C equivalent: musl `srand`.
     pub fn srand(&mut self, seed: u32) {
-        self.state = u64::from(seed).wrapping_sub(1);
+        // `s-1` is computed on `unsigned` (32 bits) before widening, so
+        // srand(0) gives 0x0000_0000_FFFF_FFFF, not u64::MAX.
+        self.state = u64::from(seed.wrapping_sub(1));
     }
 
     /// Next value in `0..=RAND_MAX`.
@@ -184,7 +186,8 @@ impl AR2SelectRng {
         }
     }
 
-    /// Next `rand()` value.
+    /// Next `rand()` value. Call [`tick`](Self::tick) first, once per
+    /// random pick, so the reseed rule applies.
     pub fn next_rand(&mut self) -> i32 {
         self.rng.rand()
     }
@@ -233,13 +236,20 @@ mod tests {
         assert_eq!(
             got,
             [
-                1_406_600_681,
-                2_012_818_885,
-                1_524_011_436,
-                1_748_262_321,
-                785_056_679
+                2_049_033_599,
+                2_025_915_578,
+                1_407_788_582,
+                829_275_321,
+                1_509_453_734
             ]
         );
+    }
+
+    /// musl's `seed = s-1` wraps in 32 bits, then widens to u64.
+    #[test]
+    fn musl_srand0_wraps_in_32_bits() {
+        assert_eq!(MuslRand::new(0).state, 0xFFFF_FFFF);
+        assert_eq!(MuslRand::new(1).state, 0);
     }
 
     #[test]
@@ -320,6 +330,6 @@ mod tests {
         s.set_seed(0);
         assert_eq!(s.seed(), 0);
         s.tick();
-        assert_eq!(s.next_rand(), 1_406_600_681);
+        assert_eq!(s.next_rand(), 2_049_033_599);
     }
 }
