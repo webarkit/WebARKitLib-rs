@@ -47,11 +47,16 @@
 //! - templates sampled a blur level that `convert_image_set` never fills;
 //! - the `pos` bookkeeping that `ar2_select_template` reads was never written.
 //!
-//! This test pins the fix: the first frame must reach the ICP pose solve,
-//! with at least 3 matched templates.
+//! This test pins the fix: the first frame must reach the ICP pose solve.
 //!
-//! The call still ends at the ICP error check (`Err(-4)`) for now. The
-//! converged error is 4.8–9.9 (median 6.9 over 50 runs), against the
+//! Template selection past the fourth template is random in C, seeded with
+//! `srand(time(NULL))`. Since #257 the Rust port uses musl's `rand()` with
+//! a per-handle seed (default 1), so this run is deterministic: with
+//! `AR2Handle::new` defaults and seed 1 it matches **exactly 8** templates
+//! and ends with `Err(-4)`, ICP error **7.0830126** (identical in debug and
+//! release, with and without `--all-features`).
+//!
+//! The call still ends at the ICP error check (`Err(-4)`), against the
 //! default `tracking_thresh` of 2.0, because:
 //! - `icp_point_robust` is an unported stub, and C's 0.8/0.6/0.4/0.0
 //!   inlier-probability ladder is shortened (#252);
@@ -59,11 +64,11 @@
 //!
 //! #253 turns this into a "succeeds on the FIRST call" assertion, with pose
 //! parity against jsartoolkitNFT. Until then `Ok(())` and `Err(-4)` are
-//! both accepted, so landing #252 does not need to flip this test.
+//! both accepted, so landing #252 does not need to flip this test; the
+//! exact match count does not depend on ICP.
 //!
-//! The match count is only a lower bound. Template selection past the
-//! fourth template is random (as in C; see #257), so the count varies per
-//! run: 7–8 measured over 50 runs.
+//! `seed_sweep_measurement` (ignored) prints the numbers over seeds 1..=50
+//! for both the Rust defaults and the jsartoolkitNFT parameter values.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -99,8 +104,34 @@ fn matched_templates(prev_feature: &[webarkitlib_rs::ar2::AR2TemplateCandidate])
     prev_feature.iter().take_while(|f| f.flag != -1).count()
 }
 
-#[test]
-fn first_frame_reaches_icp_stage() {
+/// AR2 parameter set used for a run.
+#[derive(Clone, Copy, Debug)]
+enum Params {
+    /// `AR2Handle::new` defaults (6, 16/16, 10, 0.5, 2.0).
+    RustDefaults,
+    /// jsartoolkitNFT values (6, 6/6, 16, 0.5, 5.0), see #253.
+    Jsartoolkit,
+}
+
+/// Camera parameters, frame and KPM initial pose: computed once, shared by
+/// every tracking run.
+struct Fixture {
+    data_dir: std::path::PathBuf,
+    param: ARParam,
+    luma: Vec<u8>,
+    width: i32,
+    height: i32,
+    cam_pose: [[f32; 4]; 3],
+}
+
+/// Outcome of one `ar2_tracking` call.
+struct Run {
+    res: Result<(), i32>,
+    matches: usize,
+    err: f32,
+}
+
+fn fixture() -> Fixture {
     let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/Data");
 
     // Camera parameters, scaled to the frame size (arParamChangeSize).
@@ -131,17 +162,48 @@ fn first_frame_reaches_icp_stage() {
     let (cam_pose, _page, _kpm_err) = kpm.get_pose().expect("KPM must detect pinball");
     let cam_pose = *cam_pose;
 
-    // AR2 tracking on the same frame — the FIRST call after set_init_trans.
-    let mut surface_set = ar2_read_surface_set(data_dir.join("pinball")).expect("surface set");
-    surface_set.set_init_trans(&cam_pose);
+    Fixture {
+        data_dir,
+        param,
+        luma,
+        width,
+        height,
+        cam_pose,
+    }
+}
 
-    let mut ar2 = AR2Handle::new(width, height, ARPixelFormat::MONO);
-    ar2.cparam_lt = Box::into_raw(Box::new(ARParamLT::new_basic(param.clone())));
-    ar2.icp_handle = icp_create_handle(&param.mat).expect("icp_create_handle");
+/// One `ar2_tracking` call on the fixture frame: the FIRST call after
+/// `set_init_trans`, with template selection seeded by `seed`.
+fn track_first_frame(fx: &Fixture, params: Params, seed: u32) -> Run {
+    let mut surface_set = ar2_read_surface_set(fx.data_dir.join("pinball")).expect("surface set");
+    surface_set.set_init_trans(&fx.cam_pose);
 
-    let mut trans = cam_pose;
+    let mut ar2 = AR2Handle::new(fx.width, fx.height, ARPixelFormat::MONO);
+    if let Params::Jsartoolkit = params {
+        ar2.search_size = 6;
+        ar2.template_size1 = 6;
+        ar2.template_size2 = 6;
+        ar2.search_feature_num = 16;
+        ar2.sim_thresh = 0.5;
+        ar2.tracking_thresh = 5.0;
+        // `new` prebuilds 16/16 templates; C builds them at the
+        // configured size (#253).
+        for t in &mut ar2.templ {
+            t.xts1 = 6;
+            t.xts2 = 6;
+            t.yts1 = 6;
+            t.yts2 = 6;
+            t.xsize = 13;
+            t.ysize = 13;
+        }
+    }
+    ar2.set_select_seed(seed);
+    ar2.cparam_lt = Box::into_raw(Box::new(ARParamLT::new_basic(fx.param.clone())));
+    ar2.icp_handle = icp_create_handle(&fx.param.mat).expect("icp_create_handle");
+
+    let mut trans = fx.cam_pose;
     let mut err = 0.0f32;
-    let res = ar2_tracking(&mut ar2, &mut surface_set, &luma, &mut trans, &mut err);
+    let res = ar2_tracking(&mut ar2, &mut surface_set, &fx.luma, &mut trans, &mut err);
     let matches = matched_templates(&surface_set.prev_feature);
 
     // AR2Handle has no Drop: release what we handed it.
@@ -151,17 +213,56 @@ fn first_frame_reaches_icp_stage() {
     unsafe { drop(Box::from_raw(ar2.cparam_lt)) };
     ar2.cparam_lt = std::ptr::null_mut();
 
+    Run { res, matches, err }
+}
+
+#[test]
+fn first_frame_reaches_icp_stage() {
+    let fx = fixture();
+    let Run { res, matches, err } = track_first_frame(&fx, Params::RustDefaults, 1);
+    eprintln!("seed 1, Rust defaults: {res:?}, {matches} matches, err {err}");
+
     assert_ne!(
         res,
         Err(-3),
         "first frame must not fail template matching (got {matches} matches)"
     );
-    assert!(
-        matches >= 3,
-        "first frame must match at least 3 templates, got {matches}"
+    assert_eq!(
+        matches, 8,
+        "seed 1 must match exactly 8 templates (deterministic since #257)"
     );
     assert!(
         matches!(res, Ok(()) | Err(-4)),
         "first frame must reach the ICP stage; got {res:?} (err = {err})"
     );
+}
+
+/// Seed sweep behind the #257 numbers (and the #252/#253 baseline).
+/// Run with:
+/// `cargo test --release -p webarkitlib-rs --test ar2_tracking_regression -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement, not a gate: prints the seed sweep"]
+fn seed_sweep_measurement() {
+    let fx = fixture();
+    for params in [Params::RustDefaults, Params::Jsartoolkit] {
+        let runs: Vec<(u32, Run)> = (1..=50)
+            .map(|seed| (seed, track_first_frame(&fx, params, seed)))
+            .collect();
+        for (seed, r) in &runs {
+            eprintln!(
+                "{params:?} seed {seed:2}: {:?} matches {:2} err {:.4}",
+                r.res, r.matches, r.err
+            );
+        }
+        let ok = runs.iter().filter(|(_, r)| r.res.is_ok()).count();
+        let mut m: Vec<usize> = runs.iter().map(|(_, r)| r.matches).collect();
+        m.sort_unstable();
+        let mut e: Vec<f32> = runs.iter().map(|(_, r)| r.err).collect();
+        e.sort_by(f32::total_cmp);
+        let median = (e[24] + e[25]) / 2.0;
+        eprintln!(
+            "{params:?} seeds 1..=50: {ok}/50 Ok, matches {}..={}, err min {:.4} median {:.4} max {:.4}",
+            m[0], m[49], e[0], median, e[49]
+        );
+    }
 }
