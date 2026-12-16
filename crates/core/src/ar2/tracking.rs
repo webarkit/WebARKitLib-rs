@@ -39,6 +39,7 @@
 //!
 //! Focus: 2D region tracking and feature matching for robust pose estimation.
 
+use crate::ar2::select_rng::{random_pick_index, AR2SelectRng};
 use crate::ar2::surface::AR2SurfaceSet;
 use crate::icp::ICPHandleT;
 use crate::types::{ARParamLT, ARPixelFormat, ARdouble};
@@ -247,6 +248,11 @@ pub struct AR2Handle {
 
     /// Number of worker threads in use.
     pub thread_num: i32,
+
+    /// Random source for template selection past the fourth template
+    /// (default seed 1). Deterministic and per handle, unlike C's
+    /// time-seeded process-wide `rand()`; see [`crate::ar2::select_rng`].
+    pub select_rng: AR2SelectRng,
 }
 
 impl AR2Handle {
@@ -295,7 +301,18 @@ impl AR2Handle {
             mf_image: vec![0; (xsize * ysize) as usize],
 
             thread_num: 1,
+
+            select_rng: AR2SelectRng::default(),
         }
+    }
+
+    /// Set the seed of the template-selection random source. The next
+    /// random pick restarts the sequence from `seed`.
+    ///
+    /// C equivalent: `srand(seed)` before `ar2Tracking` (C itself reseeds
+    /// with `srand(time(NULL))`).
+    pub fn set_select_seed(&mut self, seed: u32) {
+        self.select_rng.set_seed(seed);
     }
 }
 
@@ -787,6 +804,7 @@ pub fn ar2_select_template(
     pos: &mut [[f32; 2]; 4],
     xsize: i32,
     ysize: i32,
+    rng: &mut AR2SelectRng,
 ) -> i32 {
     if num < 0 {
         return -1;
@@ -997,26 +1015,50 @@ pub fn ar2_select_template(
             }
         }
 
-        // Random fallback if no previous feature found
-        let mut available = Vec::new();
-        for (i, cand) in candidate.iter().enumerate() {
-            if cand.flag == -1 {
-                break;
-            }
-            if cand.flag == 0 {
-                available.push(i);
-            }
+        // Previous features exhausted: mark the list empty for later calls.
+        if let Some(first) = prev_feature.first_mut() {
+            first.flag = -1;
         }
 
-        if available.is_empty() {
+        // Random pick among the still-available candidates.
+        rng.tick();
+        let available = candidate
+            .iter()
+            .take_while(|c| c.flag != -1)
+            .filter(|c| c.flag == 0)
+            .count() as i32;
+        if available == 0 {
             return -1;
         }
+        let k = random_pick_index(available, rng.next_rand());
+        select_kth_available(candidate, k)
+    }
+}
 
-        use rand::Rng;
-        let mut rng = rand::rng();
-        let idx = available[rng.random_range(0..available.len())];
-        candidate[idx].flag = 1;
-        idx as i32
+/// Flag and return the index of the `k`-th (0-based) candidate with
+/// `flag == 0`, in list order, stopping at the `flag == -1` terminator.
+///
+/// Returns -1 without flagging anything when there is no `k`-th available
+/// candidate. That happens when `k == j` (see
+/// [`random_pick_index`](crate::ar2::select_rng::random_pick_index)); the
+/// caller `ar2_tracking` then retries `candidate2` and otherwise stops
+/// selecting templates for that frame, as in C.
+///
+/// C equivalent: the final loop of `ar2SelectTemplate`.
+fn select_kth_available(candidate: &mut [AR2TemplateCandidate], k: i32) -> i32 {
+    let found = candidate
+        .iter()
+        .take_while(|c| c.flag != -1)
+        .enumerate()
+        .filter(|(_, c)| c.flag == 0)
+        .nth(usize::try_from(k).unwrap_or(usize::MAX))
+        .map(|(i, _)| i);
+    match found {
+        Some(i) => {
+            candidate[i].flag = 1;
+            i as i32
+        }
+        None => -1,
     }
 }
 
@@ -1374,6 +1416,7 @@ pub fn ar2_tracking(
             &mut pos,
             handle.xsize,
             handle.ysize,
+            &mut handle.select_rng,
         );
 
         if k < 0 {
@@ -1386,6 +1429,7 @@ pub fn ar2_tracking(
                     &mut pos,
                     handle.xsize,
                     handle.ysize,
+                    &mut handle.select_rng,
                 );
                 if k < 0 {
                     break;
@@ -2259,5 +2303,128 @@ mod tests {
         assert_eq!(res, Err("Feature candidates overflow"));
         assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX].flag, -1);
         assert_eq!(candidate[AR2_TRACKING_CANDIDATE_MAX - 1].flag, 0);
+    }
+    // ---- ar2_select_template random branch (#257) ----
+
+    /// Candidate list with the given flags (each `num` = its index),
+    /// followed by the `flag == -1` terminator.
+    fn cands(flags: &[i32]) -> Vec<AR2TemplateCandidate> {
+        let mut v: Vec<AR2TemplateCandidate> = flags
+            .iter()
+            .enumerate()
+            .map(|(i, &flag)| AR2TemplateCandidate {
+                num: i as i32,
+                flag,
+                ..Default::default()
+            })
+            .collect();
+        v.push(AR2TemplateCandidate {
+            flag: -1,
+            ..Default::default()
+        });
+        v
+    }
+
+    /// Empty previous-feature list (terminator only).
+    fn no_prev() -> Vec<AR2TemplateCandidate> {
+        cands(&[])
+    }
+
+    fn select_random(
+        candidate: &mut [AR2TemplateCandidate],
+        prev: &mut [AR2TemplateCandidate],
+        rng: &mut AR2SelectRng,
+    ) -> i32 {
+        let mut pos = [[0.0f32; 2]; 4];
+        ar2_select_template(candidate, prev, 4, &mut pos, 640, 480, rng)
+    }
+
+    #[test]
+    fn select_random_is_deterministic_for_seed() {
+        let run = || {
+            let mut rng = AR2SelectRng::default();
+            let mut candidate = cands(&[0; 20]);
+            let mut prev = no_prev();
+            (0..6)
+                .map(|_| select_random(&mut candidate, &mut prev, &mut rng))
+                .collect::<Vec<_>>()
+        };
+        let first = run();
+        assert_eq!(first, run());
+        // Seed 1: the first rand() is 0, so the first pick is index 0.
+        assert_eq!(first[0], 0);
+        let mut sorted = first.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 6, "picks must be distinct: {first:?}");
+    }
+
+    #[test]
+    fn select_random_picks_kth_available_in_list_order() {
+        // Available: indices 1, 3, 4 (j = 3). Seed 0: first rand() is
+        // 1406600681, k = (int)(3.0f * 1406600681.0f / 2^31) = 1, so the
+        // second available candidate (index 3) is picked.
+        let mut rng = AR2SelectRng::new(0);
+        let mut candidate = cands(&[1, 0, 1, 0, 0]);
+        let mut prev = no_prev();
+        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 3);
+        assert_eq!(candidate[3].flag, 1);
+        assert_eq!(candidate[1].flag, 0);
+        assert_eq!(candidate[4].flag, 0);
+    }
+
+    /// k == j (rand() near RAND_MAX, see `random_pick_index`): there is
+    /// no k-th available candidate, so nothing is flagged and -1 is
+    /// returned. `ar2_tracking` then retries `candidate2` and otherwise
+    /// stops selecting templates for that frame, as in C.
+    #[test]
+    fn select_kth_available_k_equals_j_returns_minus_one() {
+        let mut candidate = cands(&[0, 1, 0, 0, 0, 0]);
+        let before = candidate.clone();
+        assert_eq!(select_kth_available(&mut candidate, 5), -1);
+        assert_eq!(candidate, before);
+        assert_eq!(select_kth_available(&mut candidate, 4), 5);
+    }
+
+    #[test]
+    fn select_random_returns_minus_one_without_consuming_rand_when_none_available() {
+        let mut rng = AR2SelectRng::new(0);
+        let mut prev = no_prev();
+        let mut empty = cands(&[1, 1]);
+        assert_eq!(select_random(&mut empty, &mut prev, &mut rng), -1);
+        // The next pick still sees the first rand() after srand(0).
+        let mut candidate = cands(&[1, 0, 1, 0, 0]);
+        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 3);
+    }
+
+    #[test]
+    fn prev_feature_exhaustion_sets_terminator() {
+        let mut rng = AR2SelectRng::default();
+        let mut candidate = cands(&[0, 0]);
+        // One previous feature with no matching candidate.
+        let mut prev = cands(&[0]);
+        prev[0].snum = 9;
+        assert!(select_random(&mut candidate, &mut prev, &mut rng) >= 0);
+        assert_eq!(prev[0].flag, -1);
+    }
+
+    #[test]
+    fn prev_feature_match_does_not_touch_rng() {
+        let mut rng = AR2SelectRng::new(7);
+        let fresh = rng.clone();
+        let mut candidate = cands(&[0, 0, 0]);
+        let mut prev = cands(&[0]);
+        prev[0].num = 2;
+        assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 2);
+        assert_eq!(rng, fresh);
+    }
+
+    #[test]
+    fn handle_select_seed_defaults_to_one_and_is_settable() {
+        let mut handle = AR2Handle::new(64, 48, ARPixelFormat::MONO);
+        assert_eq!(handle.select_rng.seed(), 1);
+        handle.set_select_seed(5);
+        assert_eq!(handle.select_rng.seed(), 5);
+        assert_eq!(handle.select_rng, AR2SelectRng::new(5));
     }
 }

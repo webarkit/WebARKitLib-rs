@@ -154,6 +154,7 @@ impl AR2SelectRng {
     /// C equivalent: `srand(seed)`, here applied by the reseed rule.
     pub fn set_seed(&mut self, seed: u32) {
         self.seed = seed;
+        self.rng.srand(seed);
         self.counter = 0;
     }
 
