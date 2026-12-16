@@ -2403,6 +2403,49 @@ mod tests {
         assert_eq!(select_random(&mut candidate, &mut prev, &mut rng), 4);
     }
 
+    /// C: `s++` runs before `if( j == 0 ) return -1;`, so a random-branch
+    /// entry with nothing available still advances the reseed counter by
+    /// one (this keeps the 128-pick reseed phase) while flagging nothing.
+    #[test]
+    fn select_random_with_none_available_advances_counter_only() {
+        let mut rng = AR2SelectRng::new(0);
+        let mut prev = no_prev();
+        let mut all_used = cands(&[1, 1, 1]);
+        let before = all_used.clone();
+        assert_eq!(select_random(&mut all_used, &mut prev, &mut rng), -1);
+        assert_eq!(all_used, before, "nothing may be flagged");
+
+        // Only the -1 terminator: same outcome, one more tick.
+        let mut terminator_only = cands(&[]);
+        assert_eq!(select_random(&mut terminator_only, &mut prev, &mut rng), -1);
+
+        let mut expected = AR2SelectRng::new(0);
+        expected.tick();
+        expected.tick();
+        assert_eq!(rng, expected, "two ticks, no rand() consumed");
+    }
+
+    /// With no visible features both candidate lists are empty: the first
+    /// pick fails, `ar2_tracking` retries `candidate2` (C: `candidatePtr =
+    /// candidate2`), that fails too, and tracking stops with -3.
+    #[test]
+    fn ar2_tracking_retries_candidate2_then_stops_when_both_empty() {
+        let mut lt = test_param_lt();
+        let mut handle = AR2Handle::new(200, 200, ARPixelFormat::MONO);
+        handle.cparam_lt = &mut lt;
+        let mut surface_set = AR2SurfaceSet::default();
+        surface_set.set_init_trans(&TRANS_Z100);
+        let mut trans = [[0.0f32; 4]; 3];
+        let mut err = 0.0f32;
+        let frame = vec![0u8; 200 * 200];
+
+        let res = ar2_tracking(&mut handle, &mut surface_set, &frame, &mut trans, &mut err);
+
+        assert_eq!(res, Err(-3));
+        assert_eq!(surface_set.cont_num, 0);
+        assert_eq!(surface_set.prev_feature[0].flag, -1);
+    }
+
     #[test]
     fn prev_feature_exhaustion_sets_terminator() {
         let mut rng = AR2SelectRng::default();
