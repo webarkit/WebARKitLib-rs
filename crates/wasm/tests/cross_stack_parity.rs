@@ -53,6 +53,12 @@
 //! contributors. See
 //! `docs/design/issue-215-wasm-video-nft.md` §5.3.1.
 //!
+//! The JS AR2 pose and `error` are **one sample of a stochastic
+//! process**: C's `ar2SelectTemplate` picks templates past the fourth
+//! with `rand()` seeded by `srand(time(NULL))`, and the bridge keeps the
+//! first success out of 10 `process()` calls. Rust's template selection
+//! has been deterministic since #257. Tolerances are unchanged.
+//!
 //! It is the WASM counterpart of the native gate
 //! `crates/core/tests/cross_stack_parity.rs` and deliberately reuses its
 //! metric and tolerances:

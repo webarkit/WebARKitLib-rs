@@ -44,6 +44,7 @@
 //! | [`surface`]      | Surface set loading and helpers (ported from `AR2/surface.c`) |
 //! | [`image_set`]    | `.iset` image pyramid I/O (ported from `AR2/imageSet.c`) |
 //! | [`feature_set`]  | `.fset` feature point I/O (ported from `AR2/featureSet.c`) |
+//! | [`select_rng`]   | Deterministic random source for template selection (#257) |
 //!
 //! ## Backward compatibility
 //!
@@ -54,6 +55,7 @@
 pub mod feature_map;
 pub mod feature_set;
 pub mod image_set;
+pub mod select_rng;
 pub mod surface;
 pub mod tracking;
 
@@ -97,3 +99,4 @@ pub use self::surface::*;
 pub use feature_map::ar2_gen_feature_map;
 pub use feature_set::AR2FeatureSetT;
 pub use image_set::{ar2_gen_image_set, AR2ImageSetT};
+pub use select_rng::AR2SelectRng;
